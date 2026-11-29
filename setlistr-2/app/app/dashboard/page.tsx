@@ -20,6 +20,7 @@ import {
 } from '@/lib/royalty-estimate'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { NextMilestoneRow } from '@/components/record/NextMilestone'
+import { PERFORMED_SONGS_FILTER } from '@/lib/performed-songs'
 
 // Direction B ("Editorial"): one Bebas Neue number, one sentence, one ruled
 // ledger. Colours come from the --sl-* tokens in app/globals.css so this
@@ -422,6 +423,7 @@ export default function DashboardPage() {
       const supabase = createClient()
       supabase.from('performance_songs_visible').select('performance_id')
         .in('performance_id', capturedPerfs.map(p => p.id))
+        .or(PERFORMED_SONGS_FILTER)
         .then(({ data: songData, error: songError }) => {
           if (gen !== undefined && gen !== loadGenRef.current) return
           setEstimatesUnavailable(!!songError)
