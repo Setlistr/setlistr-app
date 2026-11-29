@@ -15,6 +15,7 @@ import { filingDeadlineLabel, deadlineNeedsAttention, type DeadlineLabel } from 
 import { showDay } from '@/lib/show-date'
 import { estimateRoyalties, capacityToBand } from '@/lib/royalty-estimate'
 import { ESTIMATE_DISCLAIMER, formatEstimate, ESTIMATE_UNIT } from '@/lib/estimate-copy'
+import { PERFORMED_SONGS_FILTER } from '@/lib/performed-songs'
 
 const C = {
   bg: 'var(--sl-bg)', card: 'var(--sl-surface)',
@@ -148,6 +149,7 @@ export default function FilingQueuePage() {
         if (ids.length > 0) {
           const { data: songData, error: songError } = await supabase
             .from('performance_songs_visible').select('performance_id').in('performance_id', ids)
+            .or(PERFORMED_SONGS_FILTER)
           if (songError) throw songError
           songData?.forEach((s: any) => { songCountMap[s.performance_id] = (songCountMap[s.performance_id] || 0) + 1 })
         }
