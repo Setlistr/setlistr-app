@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient as createServiceClient } from '@supabase/supabase-js'
 import { createServerSupabaseClient } from '@/lib/supabase/server'
+import { PERFORMED_SONGS_FILTER } from '@/lib/performed-songs'
 
 const service = createServiceClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -86,6 +87,7 @@ export async function GET(req: NextRequest) {
         .from('performance_songs_visible')
         .select('performance_id')
         .in('performance_id', perfIds)
+        .or(PERFORMED_SONGS_FILTER)
       if (songError) { console.error('Context data song counts error:', songError); songCountsUnavailable = true }
       songData?.forEach((s: any) => {
         songCountMap[s.performance_id] = (songCountMap[s.performance_id] || 0) + 1
