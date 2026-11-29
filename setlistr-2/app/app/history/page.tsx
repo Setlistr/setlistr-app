@@ -17,6 +17,7 @@ import { Skeleton } from '@/components/ui/Skeleton'
 import { LoadError } from '@/components/ui/LoadError'
 import { useWorkspaceRole } from '@/components/layout/WorkspaceRole'
 import { UnfinishedCaptureRow, useUnfinishedCaptures } from '@/components/scheduling/TonightShows'
+import { PERFORMED_SONGS_FILTER } from '@/lib/performed-songs'
 
 const CARD = {
   background: 'var(--sl-card-bg)',
@@ -174,6 +175,7 @@ export default function HistoryPage() {
           .from('performance_songs_visible')
           .select('performance_id')
           .in('performance_id', perfIds)
+          .or(PERFORMED_SONGS_FILTER)
         : { data: [], error: null }
       if (songError) throw songError
 
