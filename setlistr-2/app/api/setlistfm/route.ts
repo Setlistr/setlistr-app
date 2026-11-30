@@ -7,9 +7,20 @@ const HEADERS = {
   'Accept': 'application/json',
 }
 
+// Outcomes are explicit so the caller can tell them apart:
+//   found     — one artist identified (an exact name match, or the mbid the
+//               person chose from this name's candidates) with listed shows
+//   none      — no artist, or the identified artist has no listed shows
+//   ambiguous — more than one exact match, or only non-exact matches: the
+//               person must choose; nothing is fetched for any candidate
+//   failed    — setlist.fm could not be reached or answered with an error
+// Never picks a search result on the person's behalf.
+const EMPTY = { shows: [], cities: [], totalShows: 0 }
+
 export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url)
   const artist = searchParams.get('artist')?.trim()
+  const chosenMbid = searchParams.get('mbid')?.trim() || null
   if (!artist) return NextResponse.json({ error: 'artist required' }, { status: 400 })
 
   try {
@@ -17,40 +28,60 @@ export async function GET(req: NextRequest) {
       `${BASE}/search/artists?artistName=${encodeURIComponent(artist)}&sort=relevance`,
       { headers: HEADERS, next: { revalidate: 3600 } }
     )
-    if (!searchRes.ok) return NextResponse.json({ shows: [], cities: [], totalShows: 0 })
+    // setlist.fm answers 404 when a search has no results.
+    if (searchRes.status === 404) return NextResponse.json({ ...EMPTY, status: 'none' })
+    if (!searchRes.ok) return NextResponse.json({ ...EMPTY, status: 'failed' })
     const searchData = await searchRes.json()
-    const artists = searchData?.artist
-    if (!artists?.length) return NextResponse.json({ shows: [], cities: [], totalShows: 0 })
+    const artists: any[] = (searchData?.artist || []).filter((a: any) => a?.mbid)
+    if (!artists.length) return NextResponse.json({ ...EMPTY, status: 'none' })
 
-    const match = artists.find((a: any) =>
-      a.name.toLowerCase() === artist.toLowerCase()
-    ) || artists[0]
-
-    const mbid = match.mbid
-    if (!mbid) return NextResponse.json({ shows: [], cities: [], totalShows: 0 })
-
-    const [page1, page2, page3] = await Promise.allSettled([
-      fetch(`${BASE}/artist/${mbid}/setlists?p=1`, { headers: HEADERS, next: { revalidate: 3600 } }),
-      fetch(`${BASE}/artist/${mbid}/setlists?p=2`, { headers: HEADERS, next: { revalidate: 3600 } }),
-      fetch(`${BASE}/artist/${mbid}/setlists?p=3`, { headers: HEADERS, next: { revalidate: 3600 } }),
-    ])
-
-    const allSetlists: any[] = []
-    for (const result of [page1, page2, page3]) {
-      if (result.status === 'fulfilled' && result.value.ok) {
-        const data = await result.value.json()
-        if (data?.setlist?.length) allSetlists.push(...data.setlist)
+    let match: any = null
+    if (chosenMbid) {
+      // Only an artist this name's search actually returned can be chosen.
+      match = artists.find((a: any) => a.mbid === chosenMbid) || null
+      if (!match) return NextResponse.json({ error: 'unknown artist choice' }, { status: 400 })
+    } else {
+      const wanted = artist.toLowerCase()
+      const exact = artists.filter((a: any) => String(a.name || '').trim().toLowerCase() === wanted)
+      if (exact.length === 1) match = exact[0]
+      else {
+        const candidates = (exact.length > 1 ? exact : artists).slice(0, 5).map((a: any) => ({
+          mbid: a.mbid,
+          name: a.name,
+          disambiguation: a.disambiguation || null,
+        }))
+        return NextResponse.json({ ...EMPTY, status: 'ambiguous', candidates })
       }
     }
 
-    let totalShows = allSetlists.length
-    try {
-      if (page1.status === 'fulfilled' && page1.value.ok) {
-        const freshRes = await fetch(`${BASE}/artist/${mbid}/setlists?p=1`, { headers: HEADERS })
-        const freshData = await freshRes.json()
-        totalShows = freshData?.total || allSetlists.length
+    const mbid = match.mbid
+    const pages = await Promise.allSettled([1, 2, 3].map(p =>
+      fetch(`${BASE}/artist/${mbid}/setlists?p=${p}`, { headers: HEADERS, next: { revalidate: 3600 } })
+    ))
+
+    // The first page decides the outcome: a 404 means no listed shows; any
+    // other failure means the history could not be read, not that it's empty.
+    const first = pages[0]
+    if (first.status === 'fulfilled' && first.value.status === 404) {
+      return NextResponse.json({ ...EMPTY, status: 'none', artistName: match.name, mbid })
+    }
+    if (first.status !== 'fulfilled' || !first.value.ok) {
+      return NextResponse.json({ ...EMPTY, status: 'failed' })
+    }
+
+    const allSetlists: any[] = []
+    let totalShows = 0
+    for (let i = 0; i < pages.length; i++) {
+      const result = pages[i]
+      if (result.status === 'fulfilled' && result.value.ok) {
+        const data = await result.value.json().catch(() => null)
+        if (i === 0 && !data) return NextResponse.json({ ...EMPTY, status: 'failed' })
+        if (i === 0) totalShows = Number(data?.total) || 0
+        if (data?.setlist?.length) allSetlists.push(...data.setlist)
       }
-    } catch {}
+    }
+    totalShows = Math.max(totalShows, allSetlists.length)
+    if (!allSetlists.length) return NextResponse.json({ ...EMPTY, status: 'none', artistName: match.name, mbid })
 
     const cities = Array.from(new Set(
       allSetlists.map((s: any) => s.venue?.city?.name).filter(Boolean)
@@ -78,10 +109,10 @@ export async function GET(req: NextRequest) {
       return earliest
     }, new Date().getFullYear())
 
-    return NextResponse.json({ artistName: match.name, totalShows, shows, cities, mbid, earliestYear })
+    return NextResponse.json({ status: 'found', artistName: match.name, totalShows, shows, cities, mbid, earliestYear })
   } catch (err) {
     console.error('Setlist.fm error:', err)
-    return NextResponse.json({ shows: [], cities: [], totalShows: 0 })
+    return NextResponse.json({ ...EMPTY, status: 'failed' })
   }
 }
 
