@@ -8,6 +8,7 @@ import { useWorkspaceRole } from '@/components/layout/WorkspaceRole'
 import { useShowActions } from '@/components/scheduling/UpcomingShows'
 import { TonightLead, useTonightShows } from '@/components/scheduling/TonightShows'
 import { toCoords } from '@/lib/geolocation'
+import { IMPORTED_SOURCE, loadRecentCapturedShows, newestWithSongs } from '@/lib/recent-captured'
 import { logProductEvent, actorTypeFor, awaitWithTimeout } from '@/lib/telemetry'
 import { ensureSetlistAiConsent } from '@/components/SetlistAiConsent'
 import { Skeleton } from '@/components/ui/Skeleton'
@@ -334,27 +335,26 @@ export default function NewShowPage() {
     async function loadLastVenue() {
       const { data: { user } } = await supabase.auth.getUser()
       if (!user) return
-      const { data: lastPerf } = await supabase
-        .from('performances_visible')
-        .select('id, venue_id, venue_name, city, country, started_at')
-        .eq('user_id', actingAsArtistId || user.id)
-        .in('status', ['review', 'complete', 'completed', 'exported'])
-        .not('venue_name', 'is', null)
-        .order('started_at', { ascending: false })
-        .limit(1)
-        .single()
-      if (!lastPerf?.venue_name || lastPerf.venue_name.trim() === '.') return
-      // Always load last setlist as a dismissible offer (no time gate)
-      const { data: lastSongs } = await supabase
+      // Captured shows only (lib/recent-captured.ts): an imported setlist.fm
+      // listing has no start time and no songs, and must never be "the last show".
+      const recent = await loadRecentCapturedShows(supabase, actingAsArtistId || user.id,
+        { limit: 10, statuses: ['review', 'complete', 'completed', 'exported'] }).catch(() => [])
+      const lastPerf = recent[0]
+      if (!lastPerf) return
+      // Always load last setlist as a dismissible offer (no time gate): the
+      // newest captured show that has songs.
+      const { data: recentSongs } = await supabase
         .from('performance_songs_visible')
-        .select('title, artist')
-        .eq('performance_id', lastPerf.id)
+        .select('performance_id, title, artist')
+        .in('performance_id', recent.map(p => p.id))
         .order('position', { ascending: true })
-      if (lastSongs && lastSongs.length > 0) {
+      const songsOf = (id: string) => (recentSongs || []).filter(s => s.performance_id === id)
+      const offerFrom = newestWithSongs(recent, id => songsOf(id).length)
+      if (offerFrom) {
         setSetlistOffer({
-          songs: lastSongs.map(s => ({ title: s.title, artist: s.artist || '' })),
-          venueName: lastPerf.venue_name,
-          date: lastPerf.started_at,
+          songs: songsOf(offerFrom.id).map(s => ({ title: s.title, artist: s.artist || '' })),
+          venueName: offerFrom.venue_name,
+          date: offerFrom.started_at,
         })
       }
       const daysSince = (Date.now() - new Date(lastPerf.started_at).getTime()) / (1000 * 60 * 60 * 24)
@@ -414,7 +414,8 @@ export default function NewShowPage() {
       const { data: perfs } = await supabase.from('performances_visible').select('id, started_at')
         .eq('venue_id', selectedVenueId).eq('user_id', actingAsArtistId || user.id)
         .in('status', ['review', 'complete', 'completed', 'exported'])
-        .order('started_at', { ascending: false }).limit(10)
+        .neq('data_source', IMPORTED_SOURCE).not('started_at', 'is', null)
+        .order('started_at', { ascending: false }).order('created_at', { ascending: false }).limit(10)
       if (!perfs || perfs.length === 0) return null
       const { data: songs } = await supabase.from('performance_songs_visible')
         .select('performance_id, title, artist')
@@ -573,17 +574,15 @@ export default function NewShowPage() {
     async function loadPast() {
       const { data: { user } } = await supabase.auth.getUser()
       if (!user) { setPastLoading(false); return }
-      const { data: perfs } = await supabase.from('performances_visible')
-        .select('id, venue_name, artist_name, started_at')
-        .eq('user_id', actingAsArtistId || user.id).in('status', ['review', 'complete', 'completed', 'exported'])
-        .order('started_at', { ascending: false }).limit(20)
+      const perfs = await loadRecentCapturedShows(supabase, actingAsArtistId || user.id,
+        { limit: 20, statuses: ['review', 'complete', 'completed', 'exported'] }).catch(() => null)
       if (!perfs) { setPastLoading(false); return }
       const { data: songs } = await supabase.from('performance_songs_visible').select('performance_id')
         .in('performance_id', perfs.map(p => p.id))
       const countMap: Record<string, number> = {}
       songs?.forEach(s => { countMap[s.performance_id] = (countMap[s.performance_id] || 0) + 1 })
       setPastPerfs(perfs.map(p => ({
-        id: p.id, venue_name: p.venue_name, artist_name: p.artist_name,
+        id: p.id, venue_name: p.venue_name, artist_name: p.artist_name || '',
         started_at: p.started_at, song_count: countMap[p.id] || 0
       })).filter(p => p.song_count > 0 && p.venue_name && p.venue_name.trim() !== '.'))
       setPastLoading(false)

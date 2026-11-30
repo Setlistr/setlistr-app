@@ -24,6 +24,32 @@ export function isRealTimeZone(tz: string | null | undefined): tz is string {
   try { new Intl.DateTimeFormat('en-US', { timeZone: tz }); return true } catch { return false }
 }
 
+// Newest show first, by the day it happened (showDay): an imported listing
+// (a date, no start time) sits at its own date instead of above every captured
+// show. Same day: a show with a start time first, newest start first; then
+// newest created; then id. Nothing is given a start time it doesn't have.
+export function compareShowsNewestFirst(
+  a: ShowDateFields & { id: string; show_timezone?: string | null },
+  b: ShowDateFields & { id: string; show_timezone?: string | null },
+): number {
+  const day = (p: typeof a) => showDay(p, p.show_timezone)?.getTime() ?? -Infinity
+  const at = (s?: string | null) => (s ? new Date(s).getTime() : -Infinity)
+  const d = day(b) - day(a)
+  if (d) return d
+  const s = at(b.started_at) - at(a.started_at)
+  if (s && !Number.isNaN(s)) return s
+  const c = at(b.created_at) - at(a.created_at)
+  if (c && !Number.isNaN(c)) return c
+  return a.id < b.id ? 1 : a.id > b.id ? -1 : 0
+}
+
+// The show's calendar day as YYYY-MM-DD (local), for date-range filters.
+export function showDayKey(p: ShowDateFields, timezone?: string | null): string {
+  const d = showDay(p, timezone)
+  if (!d) return ''
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+
 export function showDay(p: ShowDateFields, timezone?: string | null): Date | null {
   const raw = p.performance_date || p.started_at || p.created_at
   if (!raw) return null

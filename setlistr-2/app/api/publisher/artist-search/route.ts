@@ -96,7 +96,9 @@ export async function GET(req: NextRequest) {
       .select('id, started_at, submission_status')
       .eq('user_id', match.id)
       .not('status', 'in', '("live","pending")')
-      .order('started_at', { ascending: false })
+      // NULLs last: imported listings have no start time and would otherwise
+      // be read as the most recent show ("last active").
+      .order('started_at', { ascending: false, nullsFirst: false })
       .limit(50)
 
     const totalShows = shows?.length || 0

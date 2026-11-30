@@ -6,7 +6,7 @@ import { Search, Music2, ChevronDown, ChevronUp, SlidersHorizontal } from 'lucid
 import { estimateRoyalties, capacityToBand } from '@/lib/royalty-estimate'
 import { useActingAs } from '@/components/ActingAsProvider'
 import { isRealVenue } from '@/lib/performance-status'
-import { showDay } from '@/lib/show-date'
+import { showDay, showDayKey, compareShowsNewestFirst } from '@/lib/show-date'
 import { computeFilingStatus, type FilingStatusResult } from '@/lib/filing-status'
 import { loadFilingProfile } from '@/lib/load-filing-profile'
 import { readClaimInputs } from '@/lib/claim-inputs-storage'
@@ -214,6 +214,9 @@ export default function HistoryPage() {
             filing,
           }
         })
+        // By the day each show happened: imported listings have no start
+        // time, so ordering by started_at alone put all of them first.
+        .sort(compareShowsNewestFirst)
 
       if (isCancelled()) return
       setPerformances(clean)
@@ -327,8 +330,10 @@ export default function HistoryPage() {
         return true
       })
     }
-    if (dateFrom) result = result.filter(p => (p.started_at || p.created_at) >= dateFrom)
-    if (dateTo)   result = result.filter(p => (p.started_at || p.created_at) <= dateTo + 'T23:59:59')
+    // The day the show happened (the date shown on each row), not when an
+    // imported listing was added.
+    if (dateFrom) result = result.filter(p => showDayKey(p, p.show_timezone) >= dateFrom)
+    if (dateTo)   result = result.filter(p => { const k = showDayKey(p, p.show_timezone); return k !== '' && k <= dateTo })
     setFiltered(result)
   }, [search, dateFrom, dateTo, statusFilter, performances])
 

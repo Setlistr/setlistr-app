@@ -6,6 +6,7 @@ import { Calendar, ArrowRight, RefreshCw, Check, MapPin, Search, X, Plus } from 
 import { useActingAs } from '@/components/ActingAsProvider'
 import { ensureSetlistAiConsent } from '@/components/SetlistAiConsent'
 import { AI_CONSENT_FIELD, AI_CONSENT_GRANTED, needsAiConsent } from '@/lib/aiConsent'
+import { IMPORTED_SOURCE, loadRecentCapturedShows } from '@/lib/recent-captured'
 
 const C = {
   bg: '#0a0908', card: '#141210', cardHover: '#181614',
@@ -109,16 +110,10 @@ export default function NewShowPage() {
     async function loadLastVenue() {
       const { data: { user } } = await supabase.auth.getUser()
       if (!user) return
-      const { data: lastPerf } = await supabase
-        .from('performances')
-        .select('venue_id, venue_name, city, country')
-        .eq('user_id', user.id)
-        .in('status', ['review', 'complete', 'completed', 'exported'])
-        .not('venue_name', 'is', null)
-        .order('started_at', { ascending: false })
-        .limit(1)
-        .single()
-      if (!lastPerf?.venue_name || lastPerf.venue_name.trim() === '.') return
+      // Captured shows only (lib/recent-captured.ts) — never an imported listing.
+      const [lastPerf] = await loadRecentCapturedShows(supabase, user.id,
+        { limit: 1, statuses: ['review', 'complete', 'completed', 'exported'], table: 'performances' }).catch(() => [])
+      if (!lastPerf) return
       setVenueQuery(lastPerf.venue_name)
       setVenueCity(lastPerf.city || '')
       setVenueCountry(lastPerf.country || '')
@@ -167,7 +162,8 @@ export default function NewShowPage() {
       const { data: perfs } = await supabase.from('performances').select('id, started_at')
         .eq('venue_id', selectedVenueId).eq('user_id', user.id)
         .in('status', ['review', 'complete', 'completed', 'exported'])
-        .order('started_at', { ascending: false }).limit(10)
+        .neq('data_source', IMPORTED_SOURCE).not('started_at', 'is', null)
+        .order('started_at', { ascending: false }).order('created_at', { ascending: false }).limit(10)
       if (!perfs || perfs.length === 0) return
       const { data: songs } = await supabase.from('performance_songs')
         .select('performance_id, title, artist')
@@ -295,17 +291,15 @@ export default function NewShowPage() {
     async function loadPast() {
       const { data: { user } } = await supabase.auth.getUser()
       if (!user) { setPastLoading(false); return }
-      const { data: perfs } = await supabase.from('performances')
-        .select('id, venue_name, artist_name, started_at')
-        .eq('user_id', user.id).in('status', ['review', 'complete', 'completed', 'exported'])
-        .order('started_at', { ascending: false }).limit(20)
+      const perfs = await loadRecentCapturedShows(supabase, user.id,
+        { limit: 20, statuses: ['review', 'complete', 'completed', 'exported'], table: 'performances' }).catch(() => null)
       if (!perfs) { setPastLoading(false); return }
       const { data: songs } = await supabase.from('performance_songs').select('performance_id')
         .in('performance_id', perfs.map(p => p.id))
       const countMap: Record<string, number> = {}
       songs?.forEach(s => { countMap[s.performance_id] = (countMap[s.performance_id] || 0) + 1 })
       setPastPerfs(perfs.map(p => ({
-        id: p.id, venue_name: p.venue_name, artist_name: p.artist_name,
+        id: p.id, venue_name: p.venue_name, artist_name: p.artist_name || '',
         started_at: p.started_at, song_count: countMap[p.id] || 0
       })).filter(p => p.song_count > 0 && p.venue_name && p.venue_name.trim() !== '.'))
       setPastLoading(false)
