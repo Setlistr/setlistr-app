@@ -71,16 +71,26 @@ export async function GET(req: NextRequest) {
 
     const allSetlists: any[] = []
     let totalShows = 0
+    let perPage = 20
+    const pageFailed: boolean[] = []
     for (let i = 0; i < pages.length; i++) {
       const result = pages[i]
-      if (result.status === 'fulfilled' && result.value.ok) {
-        const data = await result.value.json().catch(() => null)
-        if (i === 0 && !data) return NextResponse.json({ ...EMPTY, status: 'failed' })
-        if (i === 0) totalShows = Number(data?.total) || 0
-        if (data?.setlist?.length) allSetlists.push(...data.setlist)
-      }
+      const data = result.status === 'fulfilled' && result.value.ok ? await result.value.json().catch(() => null) : null
+      if (i === 0 && !data) return NextResponse.json({ ...EMPTY, status: 'failed' })
+      if (i === 0) { totalShows = Number(data?.total) || 0; perPage = Number(data?.itemsPerPage) || perPage }
+      // A later page answering 404 is past the end; anything else that
+      // didn't load is a gap in what was read.
+      const pastEnd = result.status === 'fulfilled' && result.value.status === 404
+      pageFailed[i] = !data && !pastEnd
+      if (data?.setlist?.length) allSetlists.push(...data.setlist)
     }
     totalShows = Math.max(totalShows, allSetlists.length)
+    // partial: a page that should have held listed shows didn't load, so what
+    // was read is not every show this lookup meant to read. complete: every
+    // listed show was read. Counts, places and dates below describe only the
+    // shows read (retrievedShows); totalShows is setlist.fm's own listing count.
+    const partial = pageFailed.some((f, i) => f && totalShows > i * perPage)
+    const complete = !partial && allSetlists.length >= totalShows
     if (!allSetlists.length) return NextResponse.json({ ...EMPTY, status: 'none', artistName: match.name, mbid })
 
     const cities = Array.from(new Set(
@@ -99,8 +109,9 @@ export async function GET(req: NextRequest) {
       source: 'setlistfm' as const,
     }))
 
-    // Find earliest year from the shows we have
-    const earliestYear = shows.reduce((earliest: number, s: any) => {
+    // Earliest year among the shows read — only a first-listed year when every
+    // listed show was read; otherwise not reported.
+    const earliestRead = shows.reduce((earliest: number, s: any) => {
       const parts = (s.date || '').split('-')
       if (parts.length === 3) {
         const year = parseInt(parts[2])
@@ -109,7 +120,11 @@ export async function GET(req: NextRequest) {
       return earliest
     }, new Date().getFullYear())
 
-    return NextResponse.json({ status: 'found', artistName: match.name, totalShows, shows, cities, mbid, earliestYear })
+    const earliestYear = complete ? earliestRead : null
+    return NextResponse.json({
+      status: 'found', artistName: match.name, totalShows, retrievedShows: shows.length,
+      partial, complete, shows, cities, mbid, earliestYear,
+    })
   } catch (err) {
     console.error('Setlist.fm error:', err)
     return NextResponse.json({ ...EMPTY, status: 'failed' })
@@ -123,7 +138,7 @@ export async function POST(req: NextRequest) {
     if (!user) return NextResponse.json({ error: 'unauthorized' }, { status: 401 })
 
     const { shows, artistName, totalShows, careerStartYear } = await req.json()
-    if (!shows?.length) return NextResponse.json({ saved: 0 })
+    if (!shows?.length) return NextResponse.json({ saved: 0, alreadyAdded: 0 })
 
     // Check which dates already exist to avoid duplicates. Deliberately base
     // table — must see deleted rows too, or re-importing recreates a show the
@@ -134,15 +149,26 @@ export async function POST(req: NextRequest) {
       .eq('user_id', user.id)
       .eq('data_source', 'setlistfm_imported')
 
+    // One key for a stored row and an incoming show: the listed day
+    // (YYYY-MM-DD; setlist.fm sends DD-MM-YYYY) and the venue as stored. A
+    // retry, or the same show twice in one request, never adds a second row.
+    const keyOf = (date: string, venue: string) => `${String(date).slice(0, 10)}|${venue}`
     const existingKeys = new Set(
-      (existing || []).map((p: any) => `${p.performance_date}|${p.venue_name}`)
+      (existing || []).map((p: any) => keyOf(p.performance_date, p.venue_name))
     )
+    const seen = new Set<string>()
+    // A listing without a usable date is left out rather than given one.
+    const dated = shows.filter((s: any) => /^\d{2}-\d{2}-\d{4}$/.test(String(s?.date || '')))
+    const undated = shows.length - dated.length
+    const fresh = dated.filter((s: any) => {
+      const key = keyOf(parseSetlistDate(s.date), s.venue || 'Unknown Venue')
+      if (existingKeys.has(key) || seen.has(key)) return false
+      seen.add(key)
+      return true
+    })
+    const alreadyAdded = dated.length - fresh.length
 
-    const toInsert = shows
-      .filter((s: any) => {
-        const key = `${s.date}|${s.venue}`
-        return !existingKeys.has(key)
-      })
+    const toInsert = fresh
       .map((s: any) => ({
         user_id: user.id,
         artist_name: artistName,
@@ -157,7 +183,7 @@ export async function POST(req: NextRequest) {
         notes: `Imported from Setlist.fm · ${s.songCount || 0} songs`,
       }))
 
-    if (!toInsert.length) return NextResponse.json({ saved: 0 })
+    if (!toInsert.length) return NextResponse.json({ saved: 0, alreadyAdded, undated })
 
     const { data: inserted, error } = await supabase
       .from('performances')
@@ -169,7 +195,8 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: error.message }, { status: 500 })
     }
 
-    // Update profile with real career totals
+    // Profile figures only when the caller sends them (onboarding sends the
+    // start year only when every listed show was read).
     if (totalShows || careerStartYear) {
       const updateData: any = {}
       if (totalShows) updateData.career_total_shows = totalShows
@@ -177,7 +204,7 @@ export async function POST(req: NextRequest) {
       await supabase.from('profiles').update(updateData).eq('id', user.id)
     }
 
-    return NextResponse.json({ saved: inserted?.length || 0 })
+    return NextResponse.json({ saved: inserted?.length || 0, alreadyAdded, undated })
   } catch (err) {
     console.error('POST setlistfm error:', err)
     return NextResponse.json({ error: 'failed' }, { status: 500 })

@@ -38,6 +38,12 @@ type CareerData = {
   candidates: HistoryCandidate[]
   matchedName: string
   careerStartYear: number | null
+  // What was actually read: counts, cities and dates on the reveal describe
+  // these shows only. totalShows is setlist.fm's own listing count.
+  // partial: a page that should have held shows didn't load.
+  // complete: every listed show was read.
+  partial: boolean
+  complete: boolean
 }
 
 function estimateRoyalties(totalShows: number, avgSongsPerShow: number = 10): { min: number; max: number } {
@@ -80,7 +86,11 @@ export default function OnboardingPage() {
     candidates: [],
     matchedName: '',
     careerStartYear: null,
+    partial: false,
+    complete: false,
   })
+  // What the server reports after an approved save, shown on the next step.
+  const [historyResult, setHistoryResult] = useState<{ saved: number; alreadyAdded: number; undated: number } | null>(null)
   // Found history is only saved when the person approves it.
   const [historySaving, setHistorySaving] = useState(false)
   const [historySaveError, setHistorySaveError] = useState('')
@@ -173,6 +183,8 @@ export default function OnboardingPage() {
       let lookup: string = 'failed'
       let candidates: HistoryCandidate[] = []
       let matchedName = ''
+      let partial = false
+      let complete = false
 
       if (setlistRes.status === 'fulfilled' && setlistRes.value.ok) {
         const data = await setlistRes.value.json()
@@ -183,6 +195,8 @@ export default function OnboardingPage() {
         careerStartYear = data.earliestYear || null
         candidates = data.candidates || []
         matchedName = data.artistName || ''
+        partial = data.partial === true
+        complete = data.complete === true
       }
 
       if (lastfmRes.status === 'fulfilled' && lastfmRes.value.ok) {
@@ -195,7 +209,7 @@ export default function OnboardingPage() {
       let state: CareerData['state'] = 'empty'
       if (lookup === 'failed') state = 'failed'
       else if (lookup === 'ambiguous' && candidates.length > 0) state = 'choose'
-      else if (lookup === 'found' && shows.length > 0) state = totalShows >= 10 ? 'rich' : 'partial'
+      else if (lookup === 'found' && shows.length > 0) state = shows.length >= 10 ? 'rich' : 'partial'
 
       setCareer({
         state,
@@ -208,7 +222,9 @@ export default function OnboardingPage() {
         lastfmListeners,
         candidates,
         matchedName,
-        careerStartYear,
+        careerStartYear: complete ? careerStartYear : null,
+        partial,
+        complete,
       })
     } catch (err) {
       setCareer(prev => ({ ...prev, state: 'failed' }))
@@ -225,11 +241,15 @@ export default function OnboardingPage() {
         body: JSON.stringify({
           shows: career.shows,
           artistName: career.artistName,
-          totalShows: career.totalShows,
-          careerStartYear: career.careerStartYear,
+          // setlist.fm's listing count isn't sent as a career total, and the
+          // start year only when every listed show was read.
+          careerStartYear: career.complete ? career.careerStartYear : null,
         }),
       })
-      if (!res.ok) throw new Error('save failed')
+      const data = await res.json().catch(() => null)
+      // Only a response that says what was saved counts as saved.
+      if (!res.ok || !data || typeof data.saved !== 'number') throw new Error('save failed')
+      setHistoryResult({ saved: data.saved, alreadyAdded: Number(data.alreadyAdded) || 0, undated: Number(data.undated) || 0 })
       setStep(3)
     } catch {
       setHistorySaveError('Those shows couldn’t be added. Try again, or continue without them.')
@@ -308,13 +328,14 @@ export default function OnboardingPage() {
 
   useEffect(() => {
     if (career.state !== 'rich' && career.state !== 'partial') return
-    if (career.totalShows === 0) { setRevealPhase(4); return }
+    // Counts the shows actually read, never setlist.fm's listing total.
+    const total = career.shows.length
+    if (total === 0) { setRevealPhase(4); return }
     const reduced = typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
-    if (reduced) { setCountedShows(career.totalShows); setRevealPhase(4); return }
+    if (reduced) { setCountedShows(total); setRevealPhase(4); return }
 
     let mounted = true
     let animFrame: number | null = null
-    const total = career.totalShows
     const duration = 1600
 
     const t0 = setTimeout(() => {
@@ -343,7 +364,7 @@ export default function OnboardingPage() {
       clearTimeout(t0)
       if (animFrame) cancelAnimationFrame(animFrame)
     }
-  }, [career.state, career.totalShows])
+  }, [career.state, career.shows.length])
 
   useEffect(() => {
     if (step === 3 && spotifyQuery.trim()) searchSpotify()
@@ -503,24 +524,33 @@ export default function OnboardingPage() {
             const y = parts.find(p => p.length === 4 && /^\d+$/.test(p))
             return y || null
           }
+          // setlist.fm dates are DD-MM-YYYY: compare them as YYYY-MM-DD.
+          const sortKey = (d: string) => { const m = /^(\d{2})-(\d{2})-(\d{4})$/.exec(d); return m ? `${m[3]}-${m[2]}-${m[1]}` : d }
           const sortedShows = [...career.shows].sort((a, b) => {
-            const da = String(a.eventDate || a.date || '')
-            const db = String(b.eventDate || b.date || '')
+            const da = sortKey(String(a.eventDate || a.date || ''))
+            const db = sortKey(String(b.eventDate || b.date || ''))
             return da < db ? -1 : da > db ? 1 : 0
           })
           const earliest = sortedShows[0] || null
-          const earliestVenue = earliest ? (earliest.venue?.name || earliest.venueName || earliest.venue_name || null) : null
+          const earliestVenue = earliest ? ((typeof earliest.venue === 'string' ? earliest.venue : earliest.venue?.name) || earliest.venueName || earliest.venue_name || null) : null
           const earliestYear = earliest ? getYear(String(earliest.eventDate || earliest.date || '')) : null
           const secondaryBtn = { width: '100%', padding: '14px', background: 'transparent', border: `1px solid ${C.border}`, borderRadius: 12, color: C.secondary, fontSize: 13, fontWeight: 600, cursor: 'pointer', fontFamily: 'inherit', marginTop: 10 } as const
           // Nothing found is added without this explicit approval: it keeps
           // another artist's shows — or shows the person didn't play — out of
           // their History.
           const addedCount = career.shows.length
+          // What these numbers describe: the shows read, against setlist.fm's
+          // own listing count. Never presented as a whole career.
+          const scopeLine = career.complete
+            ? `${addedCount === 1 ? 'The one show' : `All ${addedCount} shows`} listed on setlist.fm.`
+            : career.partial
+              ? `${addedCount} of ${career.totalShows} listed shows loaded. Some of setlist.fm’s pages didn’t load.`
+              : `The ${addedCount} most recent of ${career.totalShows} shows listed on setlist.fm.`
           const approval = (
             <>
               <p style={{ fontSize: 13, color: C.secondary, margin: '0 0 14px', lineHeight: 1.5 }}>
                 Listed on setlist.fm as <strong style={{ color: C.text }}>{career.matchedName || career.artistName}</strong>. Nothing is added until you confirm.
-                {' '}Adding puts {addedCount === 1 ? 'this show' : `${addedCount}${addedCount < career.totalShows ? ' of the most recent' : ''} listed shows`} in History, marked as imported and kept separate from shows you capture.
+                {' '}Adding puts {addedCount === 1 ? 'this show' : `these ${addedCount} listed shows`} in History, marked as imported and kept separate from shows you capture.
               </p>
               {historySaveError && (
                 <p role="alert" style={{ fontSize: 13, color: C.red, margin: '0 0 12px' }}>{historySaveError}</p>
@@ -551,12 +581,15 @@ export default function OnboardingPage() {
               <div style={{ background: C.card, border: '1px solid color-mix(in srgb, var(--sl-text) 4%, transparent)', borderRadius: 20, padding: '32px 28px' }}>
                 {/* Count-up heading */}
                 <div style={{ marginBottom: 24, opacity: revealPhase >= 1 ? 1 : 0, transition: 'opacity 0.3s ease' }}>
-                  <p style={{ fontSize: 11, fontWeight: 700, letterSpacing: '0.13em', textTransform: 'uppercase', color: C.gold, margin: '0 0 8px' }}>Your career, found</p>
+                  <p style={{ fontSize: 11, fontWeight: 700, letterSpacing: '0.13em', textTransform: 'uppercase', color: C.gold, margin: '0 0 8px' }}>Found on setlist.fm</p>
                   <h2 style={{ fontSize: 36, fontWeight: 800, color: C.text, margin: '0 0 6px', letterSpacing: '-0.02em', lineHeight: 1.1 }}>
                     <span style={{ fontFamily: '"DM Mono", monospace', color: C.gold }}>{countedShows}</span>
                     {' '}
-                    <span style={{ opacity: revealPhase >= 2 ? 1 : 0, transition: 'opacity 0.4s ease' }}>past shows found</span>
+                    <span style={{ opacity: revealPhase >= 2 ? 1 : 0, transition: 'opacity 0.4s ease' }}>listed shows</span>
                   </h2>
+                  {revealPhase >= 2 && (
+                    <p style={{ fontSize: 13, color: C.muted, margin: '0 0 6px', lineHeight: 1.5 }}>{scopeLine}</p>
+                  )}
                   {revealPhase >= 2 && career.cities.length > 0 && (
                     <p style={{ fontSize: 15, color: C.secondary, margin: 0, lineHeight: 1.5 }}>
                       {career.cities.slice(0, 3).join(', ')}{career.cities.length > 3 ? ` and ${career.cities.length - 3} more cities.` : '.'}
@@ -567,12 +600,12 @@ export default function OnboardingPage() {
                 {/* Stat chips — staggered entry */}
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, marginBottom: 20 }}>
                   <div style={{ background: C.goldDim, border: `1px solid ${C.borderGold}`, borderRadius: 12, padding: '14px 16px', opacity: 0, animation: revealPhase >= 3 ? 'fadeUp 0.35s ease forwards' : 'none' }}>
-                    <p style={{ fontSize: 24, fontWeight: 800, color: C.gold, margin: '0 0 2px', letterSpacing: '-0.02em', fontFamily: '"DM Mono", monospace' }}>{career.totalShows}</p>
-                    <p style={{ fontSize: 11, color: C.muted, margin: 0, letterSpacing: '0.06em', textTransform: 'uppercase' }}>Shows found</p>
+                    <p style={{ fontSize: 24, fontWeight: 800, color: C.gold, margin: '0 0 2px', letterSpacing: '-0.02em', fontFamily: '"DM Mono", monospace' }}>{career.shows.length}</p>
+                    <p style={{ fontSize: 11, color: C.muted, margin: 0, letterSpacing: '0.06em', textTransform: 'uppercase' }}>Listed shows read</p>
                   </div>
                   <div style={{ background: 'color-mix(in srgb, var(--sl-text) 3%, transparent)', border: `1px solid ${C.border}`, borderRadius: 12, padding: '14px 16px', opacity: 0, animation: revealPhase >= 3 ? 'fadeUp 0.35s 100ms ease forwards' : 'none' }}>
                     <p style={{ fontSize: 24, fontWeight: 800, color: C.text, margin: '0 0 2px', letterSpacing: '-0.02em', fontFamily: '"DM Mono", monospace' }}>{career.cities.length}</p>
-                    <p style={{ fontSize: 11, color: C.muted, margin: 0, letterSpacing: '0.06em', textTransform: 'uppercase' }}>Cities</p>
+                    <p style={{ fontSize: 11, color: C.muted, margin: 0, letterSpacing: '0.06em', textTransform: 'uppercase' }}>Cities in these</p>
                   </div>
                 </div>
 
@@ -584,10 +617,11 @@ export default function OnboardingPage() {
 
                 {approval}
 
-                {/* Closing line — phase 4, only if venue and year are available */}
-                {revealPhase >= 4 && earliestVenue && earliestYear && (
+                {/* Closing line — only when every listed show was read, so the
+                    earliest one read really is the first listed. */}
+                {revealPhase >= 4 && career.complete && earliestVenue && earliestYear && (
                   <p style={{ fontSize: 12, color: C.secondary, margin: '10px 0 0', textAlign: 'center', opacity: 0, animation: 'fadeUp 0.4s ease forwards', lineHeight: 1.5 }}>
-                    Show #1: {earliestVenue}, {earliestYear}. Your show history is taking shape.
+                    First listed show: {earliestVenue}, {earliestYear}.
                   </p>
                 )}
               </div>
@@ -601,11 +635,11 @@ export default function OnboardingPage() {
                   <h2 style={{ fontSize: 36, fontWeight: 800, color: C.text, margin: '0 0 8px', letterSpacing: '-0.02em', lineHeight: 1.1 }}>
                     <span style={{ fontFamily: '"DM Mono", monospace', color: C.gold }}>{countedShows}</span>
                     {' '}
-                    <span style={{ opacity: revealPhase >= 2 ? 1 : 0, transition: 'opacity 0.4s ease' }}>shows found so far</span>
+                    <span style={{ opacity: revealPhase >= 2 ? 1 : 0, transition: 'opacity 0.4s ease' }}>listed {career.shows.length === 1 ? 'show' : 'shows'}</span>
                   </h2>
                   {revealPhase >= 2 && (
                     <p style={{ fontSize: 15, color: C.secondary, margin: 0, lineHeight: 1.5 }}>
-                      Your full history likely goes deeper. Setlistr will build it show by show from here.
+                      {scopeLine} setlist.fm lists only shows someone has added there.
                     </p>
                   )}
                 </div>
@@ -616,10 +650,11 @@ export default function OnboardingPage() {
 
                 {approval}
 
-                {/* Closing line — phase 4, only if venue and year are available */}
-                {revealPhase >= 4 && earliestVenue && earliestYear && (
+                {/* Closing line — only when every listed show was read, so the
+                    earliest one read really is the first listed. */}
+                {revealPhase >= 4 && career.complete && earliestVenue && earliestYear && (
                   <p style={{ fontSize: 12, color: C.secondary, margin: '10px 0 0', textAlign: 'center', opacity: 0, animation: 'fadeUp 0.4s ease forwards', lineHeight: 1.5 }}>
-                    Show #1: {earliestVenue}, {earliestYear}. Your show history is taking shape.
+                    First listed show: {earliestVenue}, {earliestYear}.
                   </p>
                 )}
               </div>
@@ -704,6 +739,17 @@ export default function OnboardingPage() {
         {/* STEP 3: Spotify */}
         {step === 3 && (
           <div style={{ animation: 'fadeUp 0.3s ease' }}>
+            {/* What the approved save actually did, as the server reported it. */}
+            {historyResult && (
+              <p role="status" style={{ fontSize: 13, color: C.secondary, margin: '0 0 10px', padding: '10px 14px', background: C.greenDim, border: '1px solid color-mix(in srgb, var(--sl-ok) 20%, transparent)', borderRadius: 12, lineHeight: 1.5 }}>
+                {historyResult.saved > 0
+                  ? `${historyResult.saved} listed ${historyResult.saved === 1 ? 'show' : 'shows'} added to History, marked as imported.${historyResult.alreadyAdded > 0 ? ` ${historyResult.alreadyAdded} ${historyResult.alreadyAdded === 1 ? 'was' : 'were'} already there.` : ''}`
+                  : historyResult.alreadyAdded > 0
+                    ? 'These listed shows were already in your History. Nothing new was added.'
+                    : 'No listed shows were added: none had a usable date.'}
+                {historyResult.saved > 0 && historyResult.undated > 0 && ` ${historyResult.undated} without a usable date ${historyResult.undated === 1 ? 'was' : 'were'} left out.`}
+              </p>
+            )}
             <div style={{ background: C.card, border: '1px solid color-mix(in srgb, var(--sl-text) 4%, transparent)', borderRadius: 20, padding: '32px 28px', marginBottom: 10 }}>
               {importDone ? (
                 <div style={{ textAlign: 'center' }}>

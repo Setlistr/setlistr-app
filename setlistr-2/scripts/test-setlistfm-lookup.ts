@@ -64,6 +64,8 @@ async function main() {
   ok('only the matched artist’s setlists were requested', JSON.stringify(fetchedSetlistsFor(r.calls)) === '["mbid-a"]')
   ok('totalShows is setlist.fm’s total (212), shows are the 60 read', r.body.totalShows === 212 && r.body.shows.length === 60)
   ok('only one request per page (no repeat of page 1)', r.calls.filter(c => c.includes('p=1')).length === 1)
+  ok('not partial (every page loaded), not complete (60 of 212 read)', r.body.partial === false && r.body.complete === false && r.body.retrievedShows === 60)
+  ok('no first-listed year when not every listed show was read', r.body.earliestYear === null)
 
   console.log('2. Two exact matches → ambiguous, nothing read for either')
   r = await lookup({ search: { status: 200, body: { artist: [A, B, C] } } }, 'Harbour Lights')
@@ -110,15 +112,26 @@ async function main() {
   r = await lookup({ search: { status: 200, body: { artist: [A] } }, pages: { 'mbid-a': ['throw', listed(20, 212), listed(20, 212)] } }, 'Harbour Lights')
   ok('first setlist page network error → failed', r.body.status === 'failed')
 
-  console.log('9. A later page failing keeps what was read')
+  console.log('9. A later page failing: an honestly labelled partial result')
   r = await lookup({ search: { status: 200, body: { artist: [A] } }, pages: { 'mbid-a': [listed(20, 212), { status: 500 }, listed(20, 212)] } }, 'Harbour Lights')
-  ok('found with 40 shows, total 212', r.body.status === 'found' && r.body.shows.length === 40 && r.body.totalShows === 212)
+  ok('found with the 40 shows read, total 212', r.body.status === 'found' && r.body.shows.length === 40 && r.body.retrievedShows === 40 && r.body.totalShows === 212)
+  ok('partial: true, complete: false', r.body.partial === true && r.body.complete === false)
+  r = await lookup({ search: { status: 200, body: { artist: [A] } }, pages: { 'mbid-a': [listed(20, 30), 'throw', { status: 404 }] } }, 'Harbour Lights')
+  ok('page 2 network error with shows still listed → partial', r.body.partial === true && r.body.shows.length === 20)
+  r = await lookup({ search: { status: 200, body: { artist: [A] } }, pages: { 'mbid-a': [listed(20, 25), listed(5, 25), { status: 404 }] } }, 'Harbour Lights')
+  ok('page 3 past the end (404) is not a gap: complete, 25 of 25', r.body.partial === false && r.body.complete === true && r.body.shows.length === 25)
+  ok('first-listed year reported only when complete', typeof r.body.earliestYear === 'number')
+  r = await lookup({ search: { status: 200, body: { artist: [A] } }, pages: { 'mbid-a': [listed(20, 20), { status: 500 }, { status: 500 }] } }, 'Harbour Lights')
+  ok('failed pages beyond the listing (20 listed, 20 read) don\'t make it partial', r.body.partial === false && r.body.complete === true)
 
   console.log('10. Response shape kept for the existing fields')
   r = await lookup({ search: { status: 200, body: { artist: [A] } }, pages: { 'mbid-a': [listed(3, 3)] } }, 'Harbour Lights')
   const s0 = r.body.shows[0]
   ok('show fields unchanged', ['date', 'venue', 'city', 'country', 'songCount', 'songs', 'source'].every(k => k in s0) && s0.songCount === 2)
-  ok('cities and earliestYear present', Array.isArray(r.body.cities) && r.body.cities.length === 2 && typeof r.body.earliestYear === 'number')
+  ok('cities describe the shows read; earliestYear present (complete)', Array.isArray(r.body.cities) && r.body.cities.length === 2 && typeof r.body.earliestYear === 'number' && r.body.complete === true)
+
+  console.log('11. A single exact match is a lookup, never a save')
+  ok('GET has no write path: found returns data only', !('saved' in r.body))
 
   console.log(`\n${pass} passed, ${fail} failed`)
   process.exit(fail ? 1 : 0)
