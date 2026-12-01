@@ -83,8 +83,10 @@ function getDisplayStatus(p: Performance): { label: string; color: string } {
 // Imported setlist.fm listings: listed history, shown in their own section.
 // Not captured in Setlistr, so never filed, reviewed or counted here.
 const isListed = (p: Pick<Performance, 'data_source'>) => p.data_source === 'setlistfm_imported'
-// The import notes "Imported from Setlist.fm · N songs".
+// The import notes "Imported from Setlist.fm · N songs", and since #25
+// " · setlist.fm listing <id>" (setlist.fm's own id for the listing).
 const listedSongCount = (notes?: string | null) => { const m = /·\s*(\d+)\s+songs?/.exec(notes || ''); return m ? Number(m[1]) : 0 }
+const listedSourceId = (notes?: string | null) => { const m = /· setlist\.fm listing ([A-Za-z0-9]{1,40})$/.exec(notes || ''); return m ? m[1] : null }
 
 function getTerritory(country?: string, city?: string): string {
   const s = ((country || '') + ' ' + (city || '')).toLowerCase()
@@ -375,14 +377,17 @@ export default function HistoryPage() {
   const listedAll = performances.filter(isListed)
   const importedCount = listedAll.length
   const recordAll = performances.filter(p => !isListed(p))
-  // "Listed history since [year]": from the listings themselves, and said
-  // to be all of it only when as many are here as setlist.fm listed.
+  // "Listed history since [year]": from the listings themselves. Said to be
+  // all of it only when the distinct setlist.fm listings here cover the count
+  // setlist.fm reported (career_total_shows, source-reported). A row count is
+  // not enough: duplicates or rows imported without an id can't prove it.
   const listedYears = listedAll.map(p => showDay(p, p.show_timezone)?.getFullYear()).filter((y): y is number => typeof y === 'number')
   const listedSince = listedYears.length ? Math.min(...listedYears) : null
-  const listedComplete = listedTotal !== null && importedCount >= listedTotal
+  const listedIds = new Set(listedAll.map(p => listedSourceId(p.notes)).filter(Boolean))
+  const listedComplete = listedTotal !== null && listedIds.size >= listedTotal
   const listedLine = listedSince === null ? null
     : listedComplete ? `Listed history since ${listedSince}.`
-    : listedTotal !== null ? `Listed history since ${listedSince}, from ${importedCount} of the ${listedTotal} shows listed on setlist.fm.`
+    : listedTotal !== null && importedCount < listedTotal ? `Listed history since ${listedSince}, from ${importedCount} of the ${listedTotal} shows listed on setlist.fm.`
     : `Listed history since ${listedSince}, from the ${importedCount} ${importedCount === 1 ? 'listing' : 'listings'} imported. setlist.fm may list more.`
 
   // counts, the banner below, and the "File them" action all key off the
