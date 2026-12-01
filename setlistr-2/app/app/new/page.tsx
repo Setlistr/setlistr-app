@@ -6,7 +6,7 @@ import { Calendar, ArrowRight, RefreshCw, Check, MapPin, Search, X, Plus } from 
 import { useActingAs } from '@/components/ActingAsProvider'
 import { ensureSetlistAiConsent } from '@/components/SetlistAiConsent'
 import { AI_CONSENT_FIELD, AI_CONSENT_GRANTED, needsAiConsent } from '@/lib/aiConsent'
-import { IMPORTED_SOURCE, loadRecentCapturedShows } from '@/lib/recent-captured'
+import { CAPTURED_SOURCE, loadRecentCapturedShows } from '@/lib/recent-captured'
 
 const C = {
   bg: '#0a0908', card: '#141210', cardHover: '#181614',
@@ -162,7 +162,7 @@ export default function NewShowPage() {
       const { data: perfs } = await supabase.from('performances').select('id, started_at')
         .eq('venue_id', selectedVenueId).eq('user_id', user.id)
         .in('status', ['review', 'complete', 'completed', 'exported'])
-        .neq('data_source', IMPORTED_SOURCE).not('started_at', 'is', null)
+        .eq('data_source', CAPTURED_SOURCE).not('started_at', 'is', null)
         .order('started_at', { ascending: false }).order('created_at', { ascending: false }).limit(10)
       if (!perfs || perfs.length === 0) return
       const { data: songs } = await supabase.from('performance_songs')

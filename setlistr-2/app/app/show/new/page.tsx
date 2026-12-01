@@ -8,7 +8,7 @@ import { useWorkspaceRole } from '@/components/layout/WorkspaceRole'
 import { useShowActions } from '@/components/scheduling/UpcomingShows'
 import { TonightLead, useTonightShows } from '@/components/scheduling/TonightShows'
 import { toCoords } from '@/lib/geolocation'
-import { IMPORTED_SOURCE, loadRecentCapturedShows, newestWithSongs } from '@/lib/recent-captured'
+import { CAPTURED_SOURCE, loadRecentCapturedShows, newestWithSongs } from '@/lib/recent-captured'
 import { logProductEvent, actorTypeFor, awaitWithTimeout } from '@/lib/telemetry'
 import { ensureSetlistAiConsent } from '@/components/SetlistAiConsent'
 import { Skeleton } from '@/components/ui/Skeleton'
@@ -414,7 +414,7 @@ export default function NewShowPage() {
       const { data: perfs } = await supabase.from('performances_visible').select('id, started_at')
         .eq('venue_id', selectedVenueId).eq('user_id', actingAsArtistId || user.id)
         .in('status', ['review', 'complete', 'completed', 'exported'])
-        .neq('data_source', IMPORTED_SOURCE).not('started_at', 'is', null)
+        .eq('data_source', CAPTURED_SOURCE).not('started_at', 'is', null)
         .order('started_at', { ascending: false }).order('created_at', { ascending: false }).limit(10)
       if (!perfs || perfs.length === 0) return null
       const { data: songs } = await supabase.from('performance_songs_visible')

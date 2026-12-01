@@ -52,6 +52,7 @@ async function main() {
   const oldPast = async () => (await sb.from('performances_visible').select('id, venue_name').eq('user_id', uid)
     .in('status', REVIEWED).order('started_at', { ascending: false }).limit(20)).data || []
 
+  let r0: Awaited<ReturnType<typeof loadRecentCapturedShows>>
   try {
     console.log('1. Mixed history: 25 imported listings (some dated after the captures), two captured shows')
     clear()
@@ -72,6 +73,18 @@ async function main() {
     ok('"use a past setlist" list now includes Lantern Hall', past.some(p => p.id === c1))
     const upload = await loadRecentCapturedShows(sb as any, uid, { limit: 20 })
     ok('upload recent venues: captured only', upload.map(u => u.venue_name).join('|') === 'Corktown Hall|Lantern Hall')
+
+    console.log('1b. Provenance, not a timestamp: other sources with a newer start are never used')
+    clear()
+    const cap = perf({ venue: 'Lantern Hall', started: '2026-11-18T01:00:00Z', date: '2026-11-18T01:00:00Z' }); songs(cap, 6)
+    const tm = perf({ venue: 'Ticketed Arena', started: '2026-11-28T01:00:00Z', date: '2026-11-28', source: 'ticketmaster_imported' }); songs(tm, 6)
+    const man = perf({ venue: 'Typed-In Bar', started: '2026-11-27T01:00:00Z', date: '2026-11-27', source: 'manual' }); songs(man, 6)
+    const imp = perf({ venue: 'Listed With A Time', started: '2026-11-29T01:00:00Z', date: '2026-11-29', source: 'setlistfm_imported' }); songs(imp, 6)
+    r0 = await loadRecentCapturedShows(sb as any, uid, { limit: 10, statuses: REVIEWED })
+    ok('only the captured show is eligible, though three newer rows have a started_at', r0.length === 1 && r0[0].id === cap, r0.map(x => x.venue_name).join(','))
+    const { data: s2 } = await sb.from('performance_songs_visible').select('performance_id').in('performance_id', r0.map(x => x.id))
+    ok('"use your last setlist" offers the captured show', newestWithSongs(r0, id => (s2 || []).filter(x => x.performance_id === id).length)?.id === cap)
+    ok('upload recent venues: captured only', (await loadRecentCapturedShows(sb as any, uid, { limit: 20 })).map(u => u.venue_name).join('|') === 'Lantern Hall')
 
     console.log('2. Ties')
     clear()
@@ -110,6 +123,11 @@ async function main() {
     ok(`last show c2, first show c1 (input order ${order[0].id}…)`, by[0]?.id === 'c2' && by[by.length - 1]?.id === 'c1' && by.length === 2)
   }
   ok('only imported → no last show', capturedByStartDesc([rows[0], rows[3]]).length === 0)
+  const timed = [...rows, { id: 't1', data_source: 'ticketmaster_imported', started_at: '2026-11-28T02:00:00Z', created_at: '2026-11-28T03:00:00Z' },
+    { id: 'm1', data_source: 'manual', started_at: '2026-11-27T02:00:00Z', created_at: '2026-11-27T03:00:00Z' },
+    { id: 'i3', data_source: 'setlistfm_imported', started_at: '2026-11-29T02:00:00Z', created_at: '2026-11-29T03:00:00Z' },
+    { id: 'u1', data_source: null, started_at: '2026-11-30T02:00:00Z', created_at: '2026-11-30T03:00:00Z' }]
+  ok('non-captured rows with a start are still not the last show (c2 is)', capturedByStartDesc(timed)[0]?.id === 'c2' && capturedByStartDesc(timed).length === 2)
 
   console.log('5. History: by the day each show happened')
   const h = [

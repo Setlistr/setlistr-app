@@ -3,6 +3,7 @@ import { createClient } from '@supabase/supabase-js'
 import { createServerSupabaseClient } from '@/lib/supabase/server'
 import { ADMIN_EMAILS } from '@/lib/admin-config'
 import { getDeadline, daysUntil, type DeadlineConfidence } from '@/lib/pro-rules'
+import { capturedByStartDesc } from '@/lib/recent-captured'
 
 const supabase = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -92,10 +93,11 @@ export async function GET(req: NextRequest) {
     // Get all performances for roster artists
     const { data: performances } = await supabase
       .from('performances_visible')
-      .select('id, user_id, venue_name, city, country, status, submission_status, started_at, ended_at, created_at, shows(show_type), venues(capacity)')
+      .select('id, user_id, venue_name, city, country, status, submission_status, started_at, ended_at, created_at, data_source, shows(show_type), venues(capacity)')
       .in('user_id', artistIds)
       .not('status', 'in', '("live","pending")')
-      .order('started_at', { ascending: false })
+      // Imported listings have no started_at; they go last, not first.
+      .order('started_at', { ascending: false, nullsFirst: false })
 
     // Get song counts for all performances
     const perfIds = (performances || []).map(p => p.id)
@@ -130,6 +132,7 @@ export async function GET(req: NextRequest) {
         })
 
       const pro = proByArtist[r.artist_user_id] ?? null
+      const lastCaptured = capturedByStartDesc(artistPerfs)[0] || null
 
       const recentShows = artistPerfs.slice(0, 8).map(p => {
         const { days, confidence } = computeDeadline(pro, p.started_at)
@@ -157,11 +160,12 @@ export async function GET(req: NextRequest) {
         totalSongs,
         unsubmitted,
         estimatedUnclaimed: Math.round(estimatedUnclaimed),
-        lastShow: artistPerfs[0] ? {
-          venue_name: artistPerfs[0].venue_name,
-          city: artistPerfs[0].city,
-          started_at: artistPerfs[0].started_at,
-          submission_status: artistPerfs[0].submission_status,
+        // The newest show captured in Setlistr, never an imported listing.
+        lastShow: lastCaptured ? {
+          venue_name: lastCaptured.venue_name,
+          city: lastCaptured.city,
+          started_at: lastCaptured.started_at,
+          submission_status: lastCaptured.submission_status,
         } : null,
         recentShows,
       }

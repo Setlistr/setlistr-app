@@ -3,14 +3,25 @@
 // show — need a show the artist captured or uploaded in Setlistr.
 //
 // Imported listings (setlist.fm) are not that: they carry the listed date in
-// performance_date and have no start time. Ordered by started_at descending,
+// performance_date and have no started_at. Ordered by started_at descending,
 // Postgres puts those NULLs first, so one imported listing used to stand in
 // for "the last show" everywhere. These helpers read captured rows only,
 // newest real start first, and never invent a start time for anything.
+//
+// "Captured" is the row's provenance, performances.data_source = 'captured'
+// (NOT NULL, the column default, and what every capture and upload path in
+// Setlistr writes). A timestamp is not provenance: an imported row's
+// start_time column holds an invented 20:00 (the import wrote it, and it is
+// also the column default), so start_time is never read here, and started_at
+// is required only as the ordering key. Other sources the schema allows
+// ('setlistfm_imported', 'ticketmaster_imported', 'manual') are never used,
+// whatever timestamps they carry.
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { isRealVenue } from './performance-status'
 
 export const IMPORTED_SOURCE = 'setlistfm_imported'
+export const CAPTURED_SOURCE = 'captured'
+export const isCapturedProvenance = (p: { data_source?: string | null }) => p.data_source === CAPTURED_SOURCE
 
 export type RecentCapturedShow = {
   id: string
@@ -34,7 +45,7 @@ export async function loadRecentCapturedShows(
   let query = supabase.from(opts.table || 'performances_visible')
     .select('id, venue_id, venue_name, artist_name, city, country, started_at, created_at')
     .eq('user_id', userId)
-    .neq('data_source', IMPORTED_SOURCE)
+    .eq('data_source', CAPTURED_SOURCE)
     .not('started_at', 'is', null)
     .not('venue_name', 'is', null)
   if (opts.statuses) query = query.in('status', opts.statuses as string[])
@@ -54,11 +65,11 @@ export function newestWithSongs<T extends { id: string }>(shows: T[], songCount:
 }
 
 // In-memory version of the same order, for lists already loaded: captured
-// rows with a start time, newest start first (ties: created, then id).
+// rows (by provenance) with a start, newest start first (ties: created, then id).
 export function capturedByStartDesc<T extends { id: string; started_at?: string | null; created_at?: string | null; data_source?: string | null }>(rows: T[]): T[] {
   const t = (s?: string | null) => (s ? new Date(s).getTime() : NaN)
   return rows
-    .filter(p => p.data_source !== IMPORTED_SOURCE && !!p.started_at && !Number.isNaN(t(p.started_at)))
+    .filter(p => isCapturedProvenance(p) && !!p.started_at && !Number.isNaN(t(p.started_at)))
     .sort((a, b) => t(b.started_at) - t(a.started_at)
       || (t(b.created_at) || 0) - (t(a.created_at) || 0)
       || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0))
