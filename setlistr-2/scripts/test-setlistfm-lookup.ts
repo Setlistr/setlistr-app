@@ -21,6 +21,7 @@ let scenario: Scenario
 let calls: string[] = []
 
 const setlist = (i: number, city: string) => ({
+  id: `3bd6f${i.toString(16)}`,
   eventDate: `${String(10 + (i % 18)).padStart(2, '0')}-0${1 + (i % 9)}-20${10 + (i % 14)}`,
   venue: { name: `Fictional Hall ${i}`, city: { name: city, country: { name: 'Canada' } } },
   sets: { set: [{ song: [{ name: 'Northbound' }, { name: 'Salt & Cedar' }] }] },
@@ -128,6 +129,7 @@ async function main() {
   r = await lookup({ search: { status: 200, body: { artist: [A] } }, pages: { 'mbid-a': [listed(3, 3)] } }, 'Harbour Lights')
   const s0 = r.body.shows[0]
   ok('show fields unchanged', ['date', 'venue', 'city', 'country', 'songCount', 'songs', 'source'].every(k => k in s0) && s0.songCount === 2)
+  ok('each show carries setlist.fm’s listing id (the import’s identity)', r.body.shows.every((s: any, i: number) => s.id === `3bd6f${i.toString(16)}`))
   ok('cities describe the shows read; earliestYear present (complete)', Array.isArray(r.body.cities) && r.body.cities.length === 2 && typeof r.body.earliestYear === 'number' && r.body.complete === true)
 
   console.log('11. A single exact match is a lookup, never a save')

@@ -90,7 +90,7 @@ export default function OnboardingPage() {
     complete: false,
   })
   // What the server reports after an approved save, shown on the next step.
-  const [historyResult, setHistoryResult] = useState<{ saved: number; alreadyAdded: number; undated: number } | null>(null)
+  const [historyResult, setHistoryResult] = useState<{ saved: number; alreadyAdded: number; undated: number; duplicates: number; complete: boolean } | null>(null)
   // Found history is only saved when the person approves it.
   const [historySaving, setHistorySaving] = useState(false)
   const [historySaveError, setHistorySaveError] = useState('')
@@ -250,7 +250,12 @@ export default function OnboardingPage() {
       const data = await res.json().catch(() => null)
       // Only a response that says what was saved counts as saved.
       if (!res.ok || !data || typeof data.saved !== 'number') throw new Error('save failed')
-      setHistoryResult({ saved: data.saved, alreadyAdded: Number(data.alreadyAdded) || 0, undated: Number(data.undated) || 0 })
+      const alreadyAdded = Number(data.alreadyAdded) || 0, undated = Number(data.undated) || 0, duplicates = Number(data.duplicates) || 0
+      // Complete only when every listed page was read and every listing read
+      // is now in History: none left out for its date, none merged as a
+      // same-day duplicate, all accounted for by the server.
+      const complete = career.complete && undated === 0 && duplicates === 0 && data.saved + alreadyAdded === career.shows.length
+      setHistoryResult({ saved: data.saved, alreadyAdded, undated, duplicates, complete })
       setStep(3)
     } catch {
       setHistorySaveError('Those shows couldn’t be added. Try again, or continue without them.')
@@ -749,6 +754,8 @@ export default function OnboardingPage() {
                     ? 'These listed shows were already in your History. Nothing new was added.'
                     : 'No listed shows were added: none had a usable date.'}
                 {historyResult.saved > 0 && historyResult.undated > 0 && ` ${historyResult.undated} without a usable date ${historyResult.undated === 1 ? 'was' : 'were'} left out.`}
+                {historyResult.duplicates > 0 && ` ${historyResult.duplicates} ${historyResult.duplicates === 1 ? 'listing had' : 'listings had'} no setlist.fm id and matched another at the same venue on the same day, so ${historyResult.duplicates === 1 ? 'it was' : 'they were'} kept as one.`}
+                {historyResult.complete && ` All ${career.shows.length} shows listed on setlist.fm are in your History.`}
               </p>
             )}
             <div style={{ background: C.card, border: '1px solid color-mix(in srgb, var(--sl-text) 4%, transparent)', borderRadius: 20, padding: '32px 28px', marginBottom: 10 }}>
