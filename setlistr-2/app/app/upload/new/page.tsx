@@ -12,6 +12,7 @@ import mapboxgl from 'mapbox-gl'
 import 'mapbox-gl/dist/mapbox-gl.css'
 import { todayLocalDateInputValue } from '@/lib/date-format'
 import { pickGeocodeMatch } from '@/lib/geocode-match'
+import { loadRecentCapturedShows } from '@/lib/recent-captured'
 
 mapboxgl.accessToken = process.env.NEXT_PUBLIC_MAPBOX_TOKEN!
 
@@ -443,14 +444,9 @@ export default function UploadNewPerformancePage() {
         const { data: { user } } = await supabase.auth.getUser()
         if (!user) return
         const targetUserId = actingAsArtistId || user.id
-        const { data } = await supabase
-          .from('performances_visible')
-          .select('venue_name, started_at')
-          .eq('user_id', targetUserId)
-          .not('venue_name', 'is', null)
-          .order('started_at', { ascending: false })
-          .limit(20)
-        if (cancelled || !data) return
+        // Captured shows only — never an imported setlist.fm listing's venue.
+        const data = await loadRecentCapturedShows(supabase, targetUserId, { limit: 20 })
+        if (cancelled) return
         const seen = new Set<string>()
         const names: string[] = []
         for (const row of data) {

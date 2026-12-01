@@ -8,6 +8,7 @@ import { estimateRoyalties, capacityToBand } from '@/lib/royalty-estimate'
 import { useActingAs } from '@/components/ActingAsProvider'
 import { showDate } from '@/lib/record-summary'
 import { CAREER_SHOW_STATUSES, isCapturedShow } from '@/lib/performance-status'
+import { capturedByStartDesc } from '@/lib/recent-captured'
 import { ESTIMATE_DISCLAIMER, ESTIMATE_UNIT, formatEstimate } from '@/lib/estimate-copy'
 import { PageFrame } from '@/components/ui/PageFrame'
 import { PageHeader } from '@/components/ui/PageHeader'
@@ -259,7 +260,11 @@ export default function StatsPage() {
   const totalSongs  = allSongs.length
   const totalCities = new Set(performances.map(p => p.city).filter(Boolean)).size
 
-  const lastShow = performances.length > 0 ? performances[0] : null
+  // Last and first show by real start time, captured shows only: an imported
+  // listing has no start time (lib/recent-captured.ts), and list order differs
+  // between the owner's and a team member's load.
+  const byStart  = capturedByStartDesc(performances)
+  const lastShow = byStart.length > 0 ? byStart[0] : null
   const daysSinceLastShow = lastShow
     ? Math.floor((Date.now() - new Date(lastShow.started_at).getTime()) / 86400000)
     : null
@@ -303,7 +308,7 @@ export default function StatsPage() {
   const N = showsWithRealDuration.length
   const showHours = totalShows > 0 && N >= Math.ceil(totalShows * 0.3)
 
-  const firstShow = performances.length > 0 ? performances[performances.length - 1] : null
+  const firstShow = byStart.length > 0 ? byStart[byStart.length - 1] : null
   const firstShowLabel = firstShow
     ? new Date(firstShow.started_at).toLocaleDateString('en-US', { month: 'short', year: 'numeric' })
     : null
