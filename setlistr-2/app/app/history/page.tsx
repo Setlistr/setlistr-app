@@ -57,6 +57,7 @@ type Performance = {
   venue_id?:         string | null
   photo_url?:        string | null
   data_source?:      string | null
+  notes?:            string | null
   // The actual filing-readiness result — the SAME computeFilingStatus()
   // app/app/file (Filing Queue) uses, so "Ready to submit" means the same rule on
   // both screens. A show whose setlist still needs review, or whose PRO/identity/
@@ -78,6 +79,14 @@ function getDisplayStatus(p: Performance): { label: string; color: string } {
   // reads differently from Ready to submit (gold) at a glance.
   return { label: 'Needs Review', color: C.secondary }
 }
+
+// Imported setlist.fm listings: listed history, shown in their own section.
+// Not captured in Setlistr, so never filed, reviewed or counted here.
+const isListed = (p: Pick<Performance, 'data_source'>) => p.data_source === 'setlistfm_imported'
+// The import notes "Imported from Setlist.fm · N songs", and since #25
+// " · setlist.fm listing <id>" (setlist.fm's own id for the listing).
+const listedSongCount = (notes?: string | null) => { const m = /·\s*(\d+)\s+songs?/.exec(notes || ''); return m ? Number(m[1]) : 0 }
+const listedSourceId = (notes?: string | null) => { const m = /· setlist\.fm listing ([A-Za-z0-9]{1,40})$/.exec(notes || ''); return m ? m[1] : null }
 
 function getTerritory(country?: string, city?: string): string {
   const s = ((country || '') + ' ' + (city || '')).toLowerCase()
@@ -109,6 +118,10 @@ export default function HistoryPage() {
   const [dateTo, setDateTo]             = useState('')
   const [showFilters, setShowFilters]   = useState(false)
   const [statusFilter, setStatusFilter] = useState<string>('all')
+  // setlist.fm's listing count stored by the import (profiles.career_total_shows),
+  // to say whether the listed history here is all of it. null: not known.
+  const [listedTotal, setListedTotal]   = useState<number | null>(null)
+  const [openListed, setOpenListed]     = useState<string | null>(null)
 
   const [deletePending, setDeletePending] = useState<string | null>(null)
   const deletePendingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -150,7 +163,7 @@ export default function HistoryPage() {
 
     const perfQuery = supabase
       .from('performances_visible')
-      .select('id, venue_name, venue_id, artist_name, city, country, status, submission_status, started_at, created_at, performance_date, captured_by_name, photo_url, data_source, shows(show_type, timezone), venues(capacity)')
+      .select('id, venue_name, venue_id, artist_name, city, country, status, submission_status, started_at, created_at, performance_date, captured_by_name, photo_url, data_source, notes, shows(show_type, timezone), venues(capacity)')
       .eq('user_id', actingAsArtistId || user.id)
       .not('status', 'in', '("live","pending")')
       // Excludes Upload Performance drafts (status='draft', created the
@@ -163,7 +176,12 @@ export default function HistoryPage() {
       .neq('status', 'draft')
       .order('started_at', { ascending: false })
 
-    const [filingCtx, { data, error }] = await Promise.all([filingCtxPromise, perfQuery])
+    // Optional: a teammate may not be able to read it, and then the listed
+    // history is described without claiming it's complete.
+    const listedTotalPromise = Promise.resolve(supabase.from('profiles').select('career_total_shows').eq('id', actingAsArtistId || user.id).maybeSingle())
+      .then(({ data }) => (typeof data?.career_total_shows === 'number' && data.career_total_shows > 0 ? data.career_total_shows : null), () => null)
+
+    const [filingCtx, { data, error }, total] = await Promise.all([filingCtxPromise, perfQuery, listedTotalPromise])
     // A failed request shows the error with Try again — never an empty
     // "Your record starts tonight".
     if (error) throw error
@@ -211,6 +229,7 @@ export default function HistoryPage() {
             venue_id: p.venue_id || null,
             photo_url: p.photo_url || null,
             data_source: p.data_source || null,
+            notes: p.notes || null,
             filing,
           }
         })
@@ -219,6 +238,7 @@ export default function HistoryPage() {
         .sort(compareShowsNewestFirst)
 
       if (isCancelled()) return
+      setListedTotal(total)
       setPerformances(clean)
       setFiltered(clean)
       setLoaded({ key, status: 'ok' })
@@ -323,7 +343,9 @@ export default function HistoryPage() {
       )
     }
     if (statusFilter !== 'all') {
+      // Listed history has no filing status.
       result = result.filter(p => {
+        if (isListed(p)) return false
         if (statusFilter === 'submitted') return p.filing.state === 'submitted'
         if (statusFilter === 'review')    return p.filing.state === 'needs_review'
         if (statusFilter === 'complete')  return p.filing.state === 'ready'
@@ -340,6 +362,8 @@ export default function HistoryPage() {
   function clearFilters() { setSearch(''); setDateFrom(''); setDateTo(''); setStatusFilter('all') }
 
   function navigateTo(p: Performance) {
+    // A listing opens its details here, never capture Review.
+    if (isListed(p)) { setOpenListed(id => (id === p.id ? null : p.id)); return }
     if (p.submission_status === 'submitted') router.push(`/app/submit/${p.id}`)
     else if (p.status === 'live' || p.status === 'pending') router.push(`/app/live/${p.id}`)
     else router.push(`/app/review/${p.id}`)
@@ -350,7 +374,21 @@ export default function HistoryPage() {
   // This list's scope is unchanged: it includes imported (setlist.fm)
   // history. The dashboard's live record does not — so say how the "N
   // shows" here splits, in the same words the dashboard uses.
-  const importedCount = performances.filter(p => p.data_source === 'setlistfm_imported').length
+  const listedAll = performances.filter(isListed)
+  const importedCount = listedAll.length
+  const recordAll = performances.filter(p => !isListed(p))
+  // "Listed history since [year]": from the listings themselves. Said to be
+  // all of it only when the distinct setlist.fm listings here cover the count
+  // setlist.fm reported (career_total_shows, source-reported). A row count is
+  // not enough: duplicates or rows imported without an id can't prove it.
+  const listedYears = listedAll.map(p => showDay(p, p.show_timezone)?.getFullYear()).filter((y): y is number => typeof y === 'number')
+  const listedSince = listedYears.length ? Math.min(...listedYears) : null
+  const listedIds = new Set(listedAll.map(p => listedSourceId(p.notes)).filter(Boolean))
+  const listedComplete = listedTotal !== null && listedIds.size >= listedTotal
+  const listedLine = listedSince === null ? null
+    : listedComplete ? `Listed history since ${listedSince}.`
+    : listedTotal !== null && importedCount < listedTotal ? `Listed history since ${listedSince}, from ${importedCount} of the ${listedTotal} shows listed on setlist.fm.`
+    : `Listed history since ${listedSince}, from the ${importedCount} ${importedCount === 1 ? 'listing' : 'listings'} imported. setlist.fm may list more.`
 
   // counts, the banner below, and the "File them" action all key off the
   // exact same p.filing.state computeFilingStatus() produced — the same
@@ -359,9 +397,91 @@ export default function HistoryPage() {
   // "Ready to submit" just because its raw status says complete.
   const counts = {
     all:       performances.length,
-    review:    performances.filter(p => p.filing.state === 'needs_review').length,
-    complete:  performances.filter(p => p.filing.state === 'ready').length,
-    submitted: performances.filter(p => p.filing.state === 'submitted').length,
+    review:    recordAll.filter(p => p.filing.state === 'needs_review').length,
+    complete:  recordAll.filter(p => p.filing.state === 'ready').length,
+    submitted: recordAll.filter(p => p.filing.state === 'submitted').length,
+  }
+
+  function renderRow(perf: Performance) {
+    const listed         = isListed(perf)
+    const listedOpen     = listed && openListed === perf.id
+    const displayStatus  = listed ? { label: 'Listed on setlist.fm', color: C.muted } : getDisplayStatus(perf)
+    const dateStr        = perf.started_at || perf.created_at
+    const date           = showDay(perf, perf.show_timezone) || new Date(dateStr)
+    const isClaimable    = perf.filing.state === 'ready'
+    const est            = isClaimable ? estimateRoyalties({
+      songCount: perf.song_count || 0,
+      venueCapacityBand: capacityToBand(perf.venue_capacity),
+      showType: (perf.show_type as any) || 'single',
+      territory: getTerritory(perf.country, perf.city),
+    }) : null
+
+    const isPendingDel = deletePending === perf.id
+    const isDeleting   = !!deletingIds[perf.id]
+
+    return (
+      <div key={perf.id}>
+      <div style={{ display: 'flex', alignItems: 'stretch', gap: 4 }}>
+        {/* Shared row (history variant): the show leads, then
+           city and songs, then status with any estimate. The
+           dot is filled only for Marked Submitted (green). */}
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <SubmissionEntryRow
+            variant="history"
+            onNavigate={() => navigateTo(perf)}
+            disabled={isPendingDel || isDeleting}
+            photoUrl={perf.photo_url}
+            day={date.toLocaleDateString('en-US', { day: 'numeric' })}
+            month={date.toLocaleDateString('en-US', { month: 'short' })}
+            venueName={perf.venue_name}
+            metaLine={isPendingDel ? 'Tap Delete again to remove this show' : listed
+              ? [String(date.getFullYear()), perf.city, listedSongCount(perf.notes) > 0 ? `${listedSongCount(perf.notes)} songs listed` : null].filter(Boolean).join(' · ')
+              : [perf.city, (perf.song_count || 0) > 0 ? `${perf.song_count} songs` : null].filter(Boolean).join(' · ')}
+            estimate={est?.expected}
+            statusLabel={displayStatus.label}
+            statusTextColor={displayStatus.color}
+            dotFilled={displayStatus.color === C.green}
+            expanded={listed ? listedOpen : undefined}
+          />
+        </div>
+
+        {/* Delete — only while editing, and never for a Viewer
+            (Edit isn't offered to them). A sibling of the row,
+            never nested in it. Tap once to arm, again to delete;
+            the undo banner above is unchanged. */}
+        {editing && canWrite && (
+          <button onClick={e => handleDeleteTap(e, perf.id)} disabled={isDeleting}
+            aria-label={isPendingDel ? `Confirm delete ${perf.venue_name}` : `Delete ${perf.venue_name}`}
+            style={{
+              flexShrink: 0, alignSelf: 'center',
+              minWidth: 44, minHeight: 44,
+              background: isPendingDel ? 'color-mix(in srgb, var(--sl-danger) 15%, transparent)' : 'transparent',
+              border: isPendingDel ? '1px solid color-mix(in srgb, var(--sl-danger) 35%, transparent)' : 'none',
+              borderRadius: 8,
+              color: isPendingDel ? 'var(--sl-danger)' : C.secondary,
+              cursor: isDeleting ? 'not-allowed' : 'pointer',
+              padding: isPendingDel ? '0 10px' : 0,
+              fontSize: isPendingDel ? 12 : 16, fontWeight: isPendingDel ? 700 : 400,
+              opacity: isDeleting ? 0.4 : 1, transition: 'all 0.15s ease',
+              fontFamily: 'inherit', WebkitTapHighlightColor: 'transparent', whiteSpace: 'nowrap' as const,
+            }}>
+            {isPendingDel ? 'Delete?' : '✕'}
+          </button>
+        )}
+      </div>
+        {listedOpen && (
+          <div style={{ padding: '2px 4px 16px 56px', fontSize: 14, lineHeight: 1.5, color: C.secondary }}>
+            <p style={{ margin: 0, color: C.text, fontWeight: 600 }}>{date.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })}</p>
+            <p style={{ margin: '2px 0 0' }}>{[perf.venue_name, perf.city, perf.country].filter(Boolean).join(', ')}</p>
+            {listedSongCount(perf.notes) > 0 && <p style={{ margin: '2px 0 0' }}>{listedSongCount(perf.notes)} songs in the setlist.fm listing</p>}
+            <p style={{ margin: '8px 0 0', color: C.muted }}>Listed on setlist.fm, with a date but no start time. It wasn’t captured in Setlistr, so there’s no setlist to review, and it isn’t counted, filed or used in Proof.</p>
+          </div>
+        )}
+        {deleteErrors[perf.id] && (
+          <p style={{ fontSize: 11, color: C.red, margin: '4px 0 0 14px' }}>{deleteErrors[perf.id]}</p>
+        )}
+      </div>
+    )
   }
 
   return (
@@ -378,7 +498,7 @@ export default function HistoryPage() {
         </h1>
         <p style={{ fontSize: 13.5, color: C.secondary, margin: '0 0 16px', lineHeight: 1.5, minHeight: 20 }}>
           {ready
-            ? <>{performances.length - importedCount} on your live record{importedCount > 0 && <> · {importedCount} imported</>}</>
+            ? <>{performances.length - importedCount} on your live record{importedCount > 0 && <> · {importedCount} listed on setlist.fm</>}</>
             : !failed && <Skeleton w={190} h={12} r={4} style={{ display: 'inline-block', verticalAlign: 'middle' }} />}
         </p>
 
@@ -515,75 +635,20 @@ export default function HistoryPage() {
             </div>
           ) : (
             <div className="subm-list">
-              {filtered.map((perf) => {
-                const displayStatus  = getDisplayStatus(perf)
-                const dateStr        = perf.started_at || perf.created_at
-                const date           = showDay(perf, perf.show_timezone) || new Date(dateStr)
-                const isClaimable    = perf.filing.state === 'ready'
-                const est            = isClaimable ? estimateRoyalties({
-                  songCount: perf.song_count || 0,
-                  venueCapacityBand: capacityToBand(perf.venue_capacity),
-                  showType: (perf.show_type as any) || 'single',
-                  territory: getTerritory(perf.country, perf.city),
-                }) : null
-
-                const isPendingDel = deletePending === perf.id
-                const isDeleting   = !!deletingIds[perf.id]
-
-                return (
-                  <div key={perf.id}>
-                  <div style={{ display: 'flex', alignItems: 'stretch', gap: 4 }}>
-                    {/* Shared row (history variant): the show leads, then
-                       city and songs, then status with any estimate. The
-                       dot is filled only for Marked Submitted (green). */}
-                    <div style={{ flex: 1, minWidth: 0 }}>
-                      <SubmissionEntryRow
-                        variant="history"
-                        onNavigate={() => navigateTo(perf)}
-                        disabled={isPendingDel || isDeleting}
-                        photoUrl={perf.photo_url}
-                        day={date.toLocaleDateString('en-US', { day: 'numeric' })}
-                        month={date.toLocaleDateString('en-US', { month: 'short' })}
-                        venueName={perf.venue_name}
-                        metaLine={isPendingDel ? 'Tap Delete again to remove this show' : [perf.city, (perf.song_count || 0) > 0 ? `${perf.song_count} songs` : null].filter(Boolean).join(' · ')}
-                        estimate={est?.expected}
-                        statusLabel={displayStatus.label}
-                        statusTextColor={displayStatus.color}
-                        dotFilled={displayStatus.color === C.green}
-                      />
-                    </div>
-
-                    {/* Delete — only while editing, and never for a Viewer
-                        (Edit isn't offered to them). A sibling of the row,
-                        never nested in it. Tap once to arm, again to delete;
-                        the undo banner above is unchanged. */}
-                    {editing && canWrite && (
-                      <button onClick={e => handleDeleteTap(e, perf.id)} disabled={isDeleting}
-                        aria-label={isPendingDel ? `Confirm delete ${perf.venue_name}` : `Delete ${perf.venue_name}`}
-                        style={{
-                          flexShrink: 0, alignSelf: 'center',
-                          minWidth: 44, minHeight: 44,
-                          background: isPendingDel ? 'color-mix(in srgb, var(--sl-danger) 15%, transparent)' : 'transparent',
-                          border: isPendingDel ? '1px solid color-mix(in srgb, var(--sl-danger) 35%, transparent)' : 'none',
-                          borderRadius: 8,
-                          color: isPendingDel ? 'var(--sl-danger)' : C.secondary,
-                          cursor: isDeleting ? 'not-allowed' : 'pointer',
-                          padding: isPendingDel ? '0 10px' : 0,
-                          fontSize: isPendingDel ? 12 : 16, fontWeight: isPendingDel ? 700 : 400,
-                          opacity: isDeleting ? 0.4 : 1, transition: 'all 0.15s ease',
-                          fontFamily: 'inherit', WebkitTapHighlightColor: 'transparent', whiteSpace: 'nowrap' as const,
-                        }}>
-                        {isPendingDel ? 'Delete?' : '✕'}
-                      </button>
-                    )}
-                  </div>
-                    {deleteErrors[perf.id] && (
-                      <p style={{ fontSize: 11, color: C.red, margin: '4px 0 0 14px' }}>{deleteErrors[perf.id]}</p>
-                    )}
-                  </div>
-                )
-              })}
+              {filtered.filter(p => !isListed(p)).map(renderRow)}
             </div>
+          )}
+          {/* Listed history: setlist.fm listings, after the record, in their own
+              section. Hidden while filtering by a filing status. */}
+          {ready && filtered.some(isListed) && (
+            <section aria-labelledby="hx-listed-h" style={{ marginTop: filtered.some(p => !isListed(p)) ? 32 : 8 }}>
+              <h2 id="hx-listed-h" style={{ fontSize: 15, fontWeight: 700, color: C.text, margin: 0 }}>Listed on setlist.fm</h2>
+              {listedLine && <p style={{ fontSize: 14, color: C.secondary, margin: '4px 0 0', lineHeight: 1.45 }}>{listedLine}</p>}
+              <p style={{ fontSize: 13, color: C.muted, margin: '4px 0 6px', lineHeight: 1.45 }}>For reference. Not captured in Setlistr, so not counted, filed or used in Proof.</p>
+              <div className="subm-list">
+                {filtered.filter(isListed).map(renderRow)}
+              </div>
+            </section>
           )}
         </div>
       </div>
