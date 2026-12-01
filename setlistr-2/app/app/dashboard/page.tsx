@@ -522,7 +522,6 @@ export default function DashboardPage() {
   const submittedAggregate = aggregateUnclaimedEarnings(submittedEstimates)
   const lifetimeTotal      = aggregate.totalExpected + submittedAggregate.totalExpected
 
-  const importedPerfs = performances.filter(p => p.data_source === 'setlistfm_imported')
   // The same shows the record counts (no placeholder or in-progress rows —
   // a live show is already the row at the top), newest by the show's own
   // date: an upload filed today for a gig last month is not the newest.
@@ -720,8 +719,7 @@ export default function DashboardPage() {
   // button's aria-controls always points at it.
   const countInfo = (
     <div id="record-count-info" hidden={!countInfoOpen} style={{ fontSize: 14, color: 'var(--sl-text-2)', margin: '10px 0 0', lineHeight: 1.5, maxWidth: '30em' }}>
-      Your live record counts shows captured or uploaded in Setlistr, once they’re finished. Drafts and shows still being captured aren’t counted.
-      {importedPerfs.length > 0 && <> {importedPerfs.length} {importedPerfs.length === 1 ? 'show' : 'shows'} listed on setlist.fm {importedPerfs.length === 1 ? 'is' : 'are'} in <Link href="/app/history" style={{ color: 'var(--sl-text)' }}>History</Link>, as listed history, and not counted.</>}
+      Shows recorded in Setlistr. Listings imported from setlist.fm are shown separately.
     </div>
   )
 
