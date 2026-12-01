@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { createHash } from 'crypto'
 import { createServerSupabaseClient } from '@/lib/supabase/server'
 
 const BASE = 'https://api.setlist.fm/rest/1.0'
@@ -137,7 +138,10 @@ export async function POST(req: NextRequest) {
     const { data: { user } } = await supabase.auth.getUser()
     if (!user) return NextResponse.json({ error: 'unauthorized' }, { status: 401 })
 
-    const { shows, artistName, totalShows, careerStartYear } = await req.json()
+    // listedTotal: setlist.fm's own listing count, stored only so History can
+    // say whether the imported listings are all of them. No start year is
+    // taken: years on stage are never inferred from listings.
+    const { shows, artistName, listedTotal } = await req.json()
     if (!shows?.length) return NextResponse.json({ saved: 0, alreadyAdded: 0 })
 
     // Check which dates already exist to avoid duplicates. Deliberately base
@@ -166,49 +170,68 @@ export async function POST(req: NextRequest) {
       seen.add(key)
       return true
     })
-    const alreadyAdded = dated.length - fresh.length
+    let saved = 0
 
+    // A listing is a calendar date and a venue, nothing more: no start time
+    // or set length is invented (both columns are nullable; an explicit null
+    // also keeps their column defaults, 20:00 and 60 minutes, off the row).
+    // Its id is derived from the account and the listing, so two approvals
+    // racing each other can't both add it: the second insert meets the
+    // primary key and is skipped (ON CONFLICT DO NOTHING). The account's
+    // creation time, which isn't public, keeps the id unguessable.
     const toInsert = fresh
       .map((s: any) => ({
+        id: listingId(user.id, String(user.created_at || ''), parseSetlistDate(s.date), s.venue || 'Unknown Venue'),
         user_id: user.id,
         artist_name: artistName,
         venue_name: s.venue || 'Unknown Venue',
         city: s.city || '',
         country: s.country || '',
         performance_date: parseSetlistDate(s.date),
-        start_time: '20:00',
-        set_duration_minutes: Math.max(30, (s.songCount || 8) * 4),
+        start_time: null,
+        set_duration_minutes: null,
         status: 'complete',
         data_source: 'setlistfm_imported',
         notes: `Imported from Setlist.fm · ${s.songCount || 0} songs`,
       }))
 
-    if (!toInsert.length) return NextResponse.json({ saved: 0, alreadyAdded, undated })
+    if (toInsert.length) {
+      // Returns only the rows this request actually added.
+      const { data: inserted, error } = await supabase
+        .from('performances')
+        .upsert(toInsert, { onConflict: 'id', ignoreDuplicates: true })
+        .select('id')
 
-    const { data: inserted, error } = await supabase
-      .from('performances')
-      .insert(toInsert)
-      .select('id')
-
-    if (error) {
-      console.error('Supabase insert error:', error)
-      return NextResponse.json({ error: error.message }, { status: 500 })
+      if (error) {
+        console.error('Supabase insert error:', error)
+        return NextResponse.json({ error: error.message }, { status: 500 })
+      }
+      saved = inserted?.length || 0
     }
 
-    // Profile figures only when the caller sends them (onboarding sends the
-    // start year only when every listed show was read).
-    if (totalShows || careerStartYear) {
-      const updateData: any = {}
-      if (totalShows) updateData.career_total_shows = totalShows
-      if (careerStartYear) updateData.career_start_year = careerStartYear
-      await supabase.from('profiles').update(updateData).eq('id', user.id)
+    // career_total_shows holds setlist.fm's listing count (only this import
+    // writes it); History compares it with the listings imported.
+    const total = Number(listedTotal)
+    if (Number.isInteger(total) && total > 0) {
+      await supabase.from('profiles').update({ career_total_shows: total }).eq('id', user.id)
     }
 
-    return NextResponse.json({ saved: inserted?.length || 0, alreadyAdded, undated })
+    // Anything dated and not added here was already in History, including a
+    // listing a concurrent approval added first.
+    return NextResponse.json({ saved, alreadyAdded: dated.length - saved, undated })
   } catch (err) {
     console.error('POST setlistfm error:', err)
     return NextResponse.json({ error: 'failed' }, { status: 500 })
   }
+}
+
+// A UUID (version-5 layout) from a SHA-256 of the account and the listing.
+function listingId(userId: string, accountCreated: string, day: string, venue: string): string {
+  const h = createHash('sha256').update(`setlistfm-listing|${userId}|${accountCreated}|${day}|${venue}`).digest()
+  h[6] = (h[6] & 0x0f) | 0x50
+  h[8] = (h[8] & 0x3f) | 0x80
+  const x = h.subarray(0, 16).toString('hex')
+  return `${x.slice(0, 8)}-${x.slice(8, 12)}-${x.slice(12, 16)}-${x.slice(16, 20)}-${x.slice(20, 32)}`
 }
 
 function parseSetlistDate(dateStr: string): string {

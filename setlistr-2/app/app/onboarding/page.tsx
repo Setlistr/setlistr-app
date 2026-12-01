@@ -241,9 +241,10 @@ export default function OnboardingPage() {
         body: JSON.stringify({
           shows: career.shows,
           artistName: career.artistName,
-          // setlist.fm's listing count isn't sent as a career total, and the
-          // start year only when every listed show was read.
-          careerStartYear: career.complete ? career.careerStartYear : null,
+          // setlist.fm's listing count, so History can tell a complete import
+          // from a partial one. No start year is sent: years on stage are
+          // never inferred from listings.
+          listedTotal: career.totalShows,
         }),
       })
       const data = await res.json().catch(() => null)
