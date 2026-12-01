@@ -28,6 +28,9 @@ interface CommonProps {
   statusLabel: string
   statusTextColor: string
   dotFilled?: boolean
+  // Set only by a row that opens details in place (History's listed
+  // history): announced as expanded/collapsed, and its arrow turns down.
+  expanded?: boolean
 }
 
 export interface QueueRowProps extends CommonProps {
@@ -60,6 +63,7 @@ export function SubmissionEntryRow(props: SubmissionEntryRowProps) {
       className={`subm-row subm-row--${props.variant}`}
       onClick={onNavigate}
       disabled={disabled}
+      aria-expanded={props.expanded}
       style={{
         background: 'none', border: 'none', borderBottom: `1px solid ${C.hair}`,
         padding: '15px 4px', minHeight: 72, cursor: disabled ? 'default' : 'pointer',
@@ -107,7 +111,7 @@ export function SubmissionEntryRow(props: SubmissionEntryRowProps) {
               )}
             </StatusLabel>
           </span>
-          <svg className="subm-go" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0, color: C.muted }}><path d="M9 6l6 6-6 6" /></svg>
+          <svg className="subm-go" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0, color: C.muted, transform: props.expanded ? 'rotate(90deg)' : undefined }}><path d="M9 6l6 6-6 6" /></svg>
         </>
       )}
     </button>

@@ -49,7 +49,7 @@ type ManagedArtist = { artist_id: string; artist_name: string; role: string; ava
 // anything rendered via this function) excludes status='draft' at the
 // filter level, so a draft performance never reaches here.
 function getDisplayStatus(p: Performance): { label: string; color: string } {
-  if (p.data_source === 'setlistfm_imported') return { label: 'Imported', color: 'var(--sl-text-3)' }
+  if (p.data_source === 'setlistfm_imported') return { label: 'Listed on setlist.fm', color: 'var(--sl-text-3)' }
   // Purely the artist's own self-reported action (see markSubmitted() in
   // app/app/submit/[id]/page.tsx) — Setlistr never files with a PRO or
   // verifies receipt. "Marked submitted" says that; "Submitted" alone
@@ -532,11 +532,14 @@ export default function DashboardPage() {
 
   const recordCities = new Set(recordShows.map(p => p.city?.trim().toLowerCase()).filter(Boolean)).size
 
-  const careerStartDate = performances.length > 0
-    ? performances.reduce((earliest, p) => {
+  // Without a start year the artist gave (Settings), years on stage come
+  // from the shows on the live record only: a setlist.fm listing's date is
+  // never taken as evidence of years on stage.
+  const careerStartDate = recordShows.length > 0
+    ? recordShows.reduce((earliest, p) => {
         const d = p.performance_date || p.started_at || p.created_at
         return d < earliest ? d : earliest
-      }, performances[0].performance_date || performances[0].started_at || performances[0].created_at)
+      }, recordShows[0].performance_date || recordShows[0].started_at || recordShows[0].created_at)
     : null
 
   const careerYears = careerStartYear > 0
@@ -718,7 +721,7 @@ export default function DashboardPage() {
   const countInfo = (
     <div id="record-count-info" hidden={!countInfoOpen} style={{ fontSize: 14, color: 'var(--sl-text-2)', margin: '10px 0 0', lineHeight: 1.5, maxWidth: '30em' }}>
       Your live record counts shows captured or uploaded in Setlistr, once they’re finished. Drafts and shows still being captured aren’t counted.
-      {importedPerfs.length > 0 && <> {importedPerfs.length} {importedPerfs.length === 1 ? 'show' : 'shows'} imported from setlist.fm {importedPerfs.length === 1 ? 'is' : 'are'} listed in <Link href="/app/history" style={{ color: 'var(--sl-text)' }}>History</Link> and not counted.</>}
+      {importedPerfs.length > 0 && <> {importedPerfs.length} {importedPerfs.length === 1 ? 'show' : 'shows'} listed on setlist.fm {importedPerfs.length === 1 ? 'is' : 'are'} in <Link href="/app/history" style={{ color: 'var(--sl-text)' }}>History</Link>, as listed history, and not counted.</>}
     </div>
   )
 

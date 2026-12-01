@@ -117,12 +117,18 @@ export async function GET(req: NextRequest) {
     // Build per-artist data
     const artists = roster.map(r => {
       const artistPerfs = (performances || []).filter(p => p.user_id === r.artist_user_id)
-      const totalShows = artistPerfs.length
+      // Imported setlist.fm listings are history, not shows to file: they stay
+      // out of totalShows, the unsubmitted count, the unclaimed estimate and
+      // the Recovery Queue, so "N of M shows submitted" never counts a listing
+      // as submitted. listedShows reports them separately.
+      const fileable = artistPerfs.filter(p => p.data_source !== 'setlistfm_imported')
+      const listedShows = artistPerfs.length - fileable.length
+      const totalShows = fileable.length
       const totalSongs = artistPerfs.reduce((acc, p) => acc + (songCounts[p.id] || 0), 0)
-      const unsubmitted = artistPerfs.filter(p => p.submission_status !== 'submitted').length
+      const unsubmitted = fileable.filter(p => p.submission_status !== 'submitted').length
 
       let estimatedUnclaimed = 0
-      artistPerfs
+      fileable
         .filter(p => p.submission_status !== 'submitted')
         .forEach(p => {
           estimatedUnclaimed += estimateShowValue(
@@ -134,7 +140,7 @@ export async function GET(req: NextRequest) {
       const pro = proByArtist[r.artist_user_id] ?? null
       const lastCaptured = capturedByStartDesc(artistPerfs)[0] || null
 
-      const recentShows = artistPerfs.slice(0, 8).map(p => {
+      const recentShows = fileable.slice(0, 8).map(p => {
         const { days, confidence } = computeDeadline(pro, p.started_at)
         return {
           id: p.id,
@@ -157,6 +163,7 @@ export async function GET(req: NextRequest) {
         artist_name: r.artist_name,
         added_at: r.added_at,
         totalShows,
+        listedShows,
         totalSongs,
         unsubmitted,
         estimatedUnclaimed: Math.round(estimatedUnclaimed),
@@ -196,7 +203,8 @@ export async function GET(req: NextRequest) {
 
     // ── Projected annual value ──
     // Find data range to extrapolate
-    const allDates = (performances || []).map(p => new Date(p.started_at).getTime())
+    // Over the same fileable shows the unclaimed total comes from.
+    const allDates = (performances || []).filter(p => p.data_source !== 'setlistfm_imported' && p.started_at).map(p => new Date(p.started_at).getTime())
     const earliestShow = allDates.length > 0 ? Math.min(...allDates) : Date.now()
     const monthsCovered = Math.max(1, (Date.now() - earliestShow) / (1000 * 60 * 60 * 24 * 30))
     const totalUnclaimedNow = artists.reduce((a, b) => a + b.estimatedUnclaimed, 0)
@@ -205,6 +213,7 @@ export async function GET(req: NextRequest) {
     // Summary totals
     const summary = {
       totalShows: artists.reduce((a, b) => a + b.totalShows, 0),
+      listedShows: artists.reduce((a, b) => a + b.listedShows, 0),
       totalSongs: artists.reduce((a, b) => a + b.totalSongs, 0),
       unsubmittedShows: artists.reduce((a, b) => a + b.unsubmitted, 0),
       estimatedUnclaimed: totalUnclaimedNow,

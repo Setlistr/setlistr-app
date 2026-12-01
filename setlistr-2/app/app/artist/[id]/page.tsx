@@ -19,6 +19,7 @@ type Performance = {
   country: string
   started_at: string
   status: string
+  data_source?: string | null
 }
 
 type Song = {
@@ -283,8 +284,9 @@ export default function ArtistProfilePage({ params }: { params: { id: string } }
             <p style={{ fontSize: 10, fontWeight: 700, letterSpacing: '0.14em', textTransform: 'uppercase', color: C.muted, margin: '0 0 10px' }}>All Shows</p>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
               {performances.map((perf, i) => (
-                <div key={perf.id} onClick={() => router.push(`/app/review/${perf.id}`)}
-                  style={{ display: 'flex', alignItems: 'center', gap: 12, background: C.card, border: `1px solid ${C.border}`, borderRadius: 11, padding: '12px 14px', cursor: 'pointer', transition: 'border-color 0.15s, background 0.15s', animation: `fadeUp 0.3s ${i * 0.03}s ease both` }}
+                // A setlist.fm listing has nothing to review: it doesn't open capture Review.
+                <div key={perf.id} onClick={() => { if (perf.data_source !== 'setlistfm_imported') router.push(`/app/review/${perf.id}`) }}
+                  style={{ display: 'flex', alignItems: 'center', gap: 12, background: C.card, border: `1px solid ${C.border}`, borderRadius: 11, padding: '12px 14px', cursor: perf.data_source === 'setlistfm_imported' ? 'default' : 'pointer', transition: 'border-color 0.15s, background 0.15s', animation: `fadeUp 0.3s ${i * 0.03}s ease both` }}
                   onMouseEnter={e => { (e.currentTarget as HTMLElement).style.borderColor = C.borderGold; (e.currentTarget as HTMLElement).style.background = C.cardHover }}
                   onMouseLeave={e => { (e.currentTarget as HTMLElement).style.borderColor = C.border; (e.currentTarget as HTMLElement).style.background = C.card }}>
                   <div style={{ flex: 1, minWidth: 0 }}>
@@ -295,8 +297,8 @@ export default function ArtistProfilePage({ params }: { params: { id: string } }
                     </div>
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
-                    <div style={{ width: 6, height: 6, borderRadius: '50%', background: statusColor(perf.status) }} />
-                    <span style={{ fontSize: 10, color: statusColor(perf.status), fontWeight: 600, letterSpacing: '0.06em' }}>{statusLabel(perf.status)}</span>
+                    <div style={{ width: 6, height: 6, borderRadius: '50%', background: perf.data_source === 'setlistfm_imported' ? C.muted : statusColor(perf.status) }} />
+                    <span style={{ fontSize: 10, color: perf.data_source === 'setlistfm_imported' ? C.muted : statusColor(perf.status), fontWeight: 600, letterSpacing: '0.06em' }}>{perf.data_source === 'setlistfm_imported' ? 'Listed on setlist.fm' : statusLabel(perf.status)}</span>
                   </div>
                 </div>
               ))}
