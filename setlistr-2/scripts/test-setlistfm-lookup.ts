@@ -29,7 +29,25 @@ const setlist = (i: number, city: string) => ({
 const listed = (n: number, total: number) => ({ status: 200, body: { total, setlist: Array.from({ length: n }, (_, i) => setlist(i, i % 2 ? 'Halifax' : 'Toronto')) } })
 
 let hang = false
+// Optional stand-in for Next's fetch cache (incremental-cache fetchCacheKey):
+// keyed by the URL and request headers, storing only 200 responses.
+let nextCache: Map<string, { status: number; text: string }> | null = null
+let cacheHits = 0
 ;(global as any).fetch = async (input: any, init?: any) => {
+  const u = typeof input === 'string' ? input : input.url
+  if (nextCache) {
+    const key = JSON.stringify([u, init?.method || 'GET', init?.headers || {}])
+    const hit = nextCache.get(key)
+    if (hit) { cacheHits++; return new Response(hit.text, { status: hit.status }) }
+    const res: Response = await origFetch(input, init)
+    if (res.status !== 200) return res
+    const text = await res.text()
+    nextCache.set(key, { status: 200, text })
+    return new Response(text, { status: 200 })
+  }
+  return origFetch(input, init)
+}
+async function origFetch(input: any, init?: any): Promise<Response> {
   const u = typeof input === 'string' ? input : input.url
   if (!u.startsWith('https://api.setlist.fm/rest/1.0/')) throw new Error('unexpected external request: ' + u)
   calls.push(u)
@@ -232,6 +250,42 @@ async function main() {
   ok('complete: first and latest listed given, with their links', r.body.complete === true && r.body.firstListed?.day && r.body.latestListed?.day && r.body.firstListed.day <= r.body.latestListed.day && typeof r.body.firstListed.url === 'string')
   r = await lookup(big, 'Harbour Lights')
   ok('not complete: neither is given', r.body.complete === false && r.body.firstListed === null && r.body.latestListed === null)
+
+  console.log('17. Cached pages are keyed by the search and the chosen artist: never another artist’s history')
+  // Three artists share a name, page numbers and cities; only their listing
+  // ids and venues differ.
+  const own = (mbid: string, n: number, total: number, p = 1) => ({ status: 200, body: { total, setlist: Array.from({ length: n }, (_, k) => ({
+    id: `${mbid.slice(-1)}${p}${k.toString(16).padStart(2, '0')}`, eventDate: `0${1 + (k % 9)}-0${1 + (k % 9)}-2021`,
+    venue: { name: `${mbid} hall ${k}`, city: { name: 'Halifax', country: { name: 'Canada' } } }, sets: { set: [{ song: [{ name: 'Northbound' }] }] } })) } })
+  const X = { mbid: 'mbid-x', name: 'Harbour Lights' }, Y = { mbid: 'mbid-y', name: 'Harbour Lights', disambiguation: 'UK pub band' }, Z = { mbid: 'mbid-z', name: 'Harbour Lights' }
+  const world = { search: { status: 200, body: { artist: [X, Y, Z] } }, pages: {
+    'mbid-x': [own('mbid-x', 20, 50, 1), own('mbid-x', 20, 50, 2), own('mbid-x', 10, 50, 3)],
+    'mbid-y': [{ status: 500 }, { status: 404 }, { status: 404 }],
+    'mbid-z': [own('mbid-z', 5, 5, 1)] } }
+  const onlyOf = (body: any, mbid: string) => body.status === 'found' && body.shows.length > 0 && body.shows.every((x: any) => x.venue.startsWith(`${mbid} hall`))
+  nextCache = new Map(); cacheHits = 0
+  for (const round of ['cold cache', 'warm cache']) {
+    const amb = await lookupB(world, 'Harbour Lights', 7)
+    ok(`${round}: chooser previews read for X (and Y, which fails), within budget`, amb.body.status === 'ambiguous' && amb.body.candidates[0].preview?.listed === 50 && amb.body.candidates[1].preview === null)
+    const z = await lookupB(world, 'Harbour Lights', 4, 'mbid-z')
+    ok(`${round}: choosing Z after X's page 1 was cached returns only Z's 5 listings`, onlyOf(z.body, 'mbid-z') && z.body.shows.length === 5)
+    const x = await lookupB(world, 'Harbour Lights', 4, 'mbid-x')
+    ok(`${round}: choosing X returns only X's 50 listings`, onlyOf(x.body, 'mbid-x') && x.body.shows.length === 50)
+    const y = await lookupB(world, 'Harbour Lights', 4, 'mbid-y')
+    ok(`${round}: Y's failed page is never cached as anything: still failed, not another artist's`, y.body.status === 'failed' && y.body.shows.length === 0)
+  }
+  ok('the warm round was served from the cache', cacheHits > 0, String(cacheHits))
+  // A different search (another name) never reuses this name's results.
+  const other = await lookupB({ search: { status: 200, body: { artist: [{ mbid: 'mbid-w', name: 'Lantern Road' }] } }, pages: { 'mbid-w': [own('mbid-w', 3, 3)] } }, 'Lantern Road', 4)
+  ok('another name: its own search, its own artist', onlyOf(other.body, 'mbid-w'))
+  // A failed preview, then a working page for the same artist later: the
+  // choice reads it (only 200s are cached, so the failure didn't stick).
+  const flaky = { ...world, pages: { ...world.pages, 'mbid-y': [{ status: 500 }] } }
+  await lookupB(flaky, 'Harbour Lights', 7)
+  const fixedY = { ...world, pages: { ...world.pages, 'mbid-y': [own('mbid-y', 6, 6, 1)] } }
+  const yOk = await lookupB(fixedY, 'Harbour Lights', 4, 'mbid-y')
+  ok('a preview that failed doesn’t stop the chosen artist loading once setlist.fm answers', onlyOf(yOk.body, 'mbid-y') && yOk.body.shows.length === 6)
+  nextCache = null
 
   console.log(`\n${pass} passed, ${fail} failed`)
   process.exit(fail ? 1 : 0)
