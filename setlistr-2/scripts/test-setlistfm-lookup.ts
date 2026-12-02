@@ -187,13 +187,16 @@ async function main() {
   ok('a budget above the flow budget is clamped (still ≤ 4 in one call)', r.calls.length <= 4)
   // Whole flow: an ambiguous name (with previews), then a choice.
   const amb = { search: { status: 200, body: { artist: [A, B, { mbid: 'mbid-d', name: 'Harbour Lights' }] } }, pages: { 'mbid-a': [listed(20, 212), listed(20, 212), listed(20, 212)], 'mbid-b': [listed(3, 3)], 'mbid-d': [listed(5, 5)] } }
-  const first = await lookupB(amb, 'Harbour Lights', 7)
-  ok('ambiguous with three candidates: previews for two only (budget 7 − search − a later full lookup)', first.calls.length === 3 && first.body.requests === 3 && first.body.candidates.filter((c: any) => c.preview).length === 2 && first.body.candidates[2].preview === null)
-  const second = await lookupB(amb, 'Harbour Lights', 7 - first.body.requests, 'mbid-a')
+  const first = await lookupB(amb, 'Harbour Lights', 11)
+  ok('ambiguous with three candidates: previews for two only (budget 11 − search − a choice − choosing another)', first.calls.length === 3 && first.body.requests === 3 && first.body.candidates.filter((c: any) => c.preview).length === 2 && first.body.candidates[2].preview === null)
+  const second = await lookupB(amb, 'Harbour Lights', 11 - first.body.requests, 'mbid-a')
   ok('the choice that follows still reads the full 60', second.body.status === 'found' && second.body.shows.length === 60)
-  ok(`whole flow ≤ 7 requests (${first.calls.length} + ${second.calls.length})`, first.calls.length + second.calls.length <= 7)
-  r = await lookupB(amb, 'Harbour Lights', 5)
-  ok('with 5 left, no preview is read (a choice would need 4 after the search)', r.calls.length === 1 && r.body.candidates.every((c: any) => c.preview === null))
+  const third = await lookupB(amb, 'Harbour Lights', 11 - first.body.requests - second.body.requests, 'mbid-d')
+  ok('choosing another artist after that still reads in full (5 of 5)', third.body.status === 'found' && third.body.shows.length === 5 && third.body.complete === true)
+  ok(`whole flow ≤ 11 requests (${first.calls.length} + ${second.calls.length} + ${third.calls.length})`, first.calls.length + second.calls.length + third.calls.length <= 11)
+  ok('nothing is left for a further lookup, which is refused without a request', (await lookupB(amb, 'Harbour Lights', 11 - first.body.requests - second.body.requests - third.body.requests, 'mbid-a')).calls.length === 0)
+  r = await lookupB(amb, 'Harbour Lights', 9)
+  ok('with 9 left, no preview is read (two choices would need 8 after the search)', r.calls.length === 1 && r.body.candidates.every((c: any) => c.preview === null))
 
   console.log('13. Previews only when needed, and never blocking')
   const B2 = { mbid: 'mbid-e', name: 'Harbour Lights', disambiguation: 'Irish folk duo' }
@@ -231,6 +234,7 @@ async function main() {
   ok('each show keeps its own setlist.fm link', r.body.shows[0].url === twelve[0].url && r.body.shows[1].url === twelve[1].url)
   ok('a link that isn’t setlist.fm’s is dropped', r.body.shows[3].url === null)
 
+  ok('the other artists this name’s search returned come back as `others` (no extra request), never the one shown', Array.isArray(r.body.others) && r.body.others.every((o: any) => o.mbid !== r.body.mbid))
   console.log('15. Most-listed song: once per show, no tapes, no blank titles')
   ok('the tape played at every show is never the most-listed song', !r.body.mostListed.titles.includes('Intro'))
   ok('Northbound: in all 12 setlists that include songs', JSON.stringify(r.body.mostListed.titles) === '["Northbound"]' && r.body.mostListed.shows === 12 && r.body.mostListed.setlistsWithSongs === 12)
@@ -265,7 +269,7 @@ async function main() {
   const onlyOf = (body: any, mbid: string) => body.status === 'found' && body.shows.length > 0 && body.shows.every((x: any) => x.venue.startsWith(`${mbid} hall`))
   nextCache = new Map(); cacheHits = 0
   for (const round of ['cold cache', 'warm cache']) {
-    const amb = await lookupB(world, 'Harbour Lights', 7)
+    const amb = await lookupB(world, 'Harbour Lights', 11)
     ok(`${round}: chooser previews read for X (and Y, which fails), within budget`, amb.body.status === 'ambiguous' && amb.body.candidates[0].preview?.listed === 50 && amb.body.candidates[1].preview === null)
     const z = await lookupB(world, 'Harbour Lights', 4, 'mbid-z')
     ok(`${round}: choosing Z after X's page 1 was cached returns only Z's 5 listings`, onlyOf(z.body, 'mbid-z') && z.body.shows.length === 5)
@@ -281,7 +285,7 @@ async function main() {
   // A failed preview, then a working page for the same artist later: the
   // choice reads it (only 200s are cached, so the failure didn't stick).
   const flaky = { ...world, pages: { ...world.pages, 'mbid-y': [{ status: 500 }] } }
-  await lookupB(flaky, 'Harbour Lights', 7)
+  await lookupB(flaky, 'Harbour Lights', 11)
   const fixedY = { ...world, pages: { ...world.pages, 'mbid-y': [own('mbid-y', 6, 6, 1)] } }
   const yOk = await lookupB(fixedY, 'Harbour Lights', 4, 'mbid-y')
   ok('a preview that failed doesn’t stop the chosen artist loading once setlist.fm answers', onlyOf(yOk.body, 'mbid-y') && yOk.body.shows.length === 6)

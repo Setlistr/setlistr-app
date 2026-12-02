@@ -87,6 +87,11 @@ export async function GET(req: NextRequest) {
 
     const mbid = match.mbid
     const disambiguation = match.disambiguation || null
+    // The other artists this name's search returned (no extra request), so
+    // the person can choose another artist instead of the one shown.
+    const others = artists.filter((a: any) => a.mbid !== mbid).slice(0, 5).map((a: any) => ({
+      mbid: a.mbid, name: a.name, disambiguation: a.disambiguation || null, preview: null,
+    }))
     const artistUrl = artistPageUrl(match.url)
     // Up to three pages of 20, as the budget allows (the search took one).
     const pageCount = Math.min(3, allowed - requests)
@@ -166,7 +171,7 @@ export async function GET(req: NextRequest) {
     const { mostListed, setlistsWithSongs } = mostListedSong(allSetlists)
     const { first: firstListed, latest: latestListed } = listedEnds(allSetlists, complete)
     return NextResponse.json({
-      status: 'found', artistName: match.name, disambiguation, artistUrl, totalShows, retrievedShows: shows.length,
+      status: 'found', artistName: match.name, disambiguation, artistUrl, others, totalShows, retrievedShows: shows.length,
       partial, complete, shows, cities, places, countries: countryCount(places), mbid, earliestYear,
       mostListed, setlistsWithSongs, firstListed, latestListed, requests,
     })

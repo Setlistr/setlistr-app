@@ -8,16 +8,20 @@
 // "earlier", unless every listing was loaded (complete).
 
 // ─── Request budget ───────────────────────────────────────────────────────────
-// One lookup flow (typing a name, choosing among artists who share it, and
-// any retry) makes at most FLOW_BUDGET requests to setlist.fm. The client
-// passes what is left of it with each call; the route never spends more than
-// that, nor more than PER_CALL_MAX in one call (search + 3 pages of 20).
-export const FLOW_BUDGET = 7
+// One lookup flow (typing a name, choosing among artists who share it,
+// choosing another artist once, and any retry) makes at most FLOW_BUDGET
+// requests to setlist.fm. The client passes what is left of it with each
+// call; the route never spends more than that, nor more than PER_CALL_MAX in
+// one call (search + 3 pages of 20).
+//   name lookup with previews  ≤ 3  (search + 2 previews)
+//   a choice                   ≤ 4
+//   choosing another artist    ≤ 4
+export const FLOW_BUDGET = 11
 export const PER_CALL_MAX = 4
-// Previews for a chooser may use only what a later choice would not need:
-// budget − search − one full lookup for the chosen artist.
+// Previews for a chooser may use only what later choices would not need:
+// budget − search − a choice − choosing another artist.
 export function previewSlots(budget: number): number {
-  return Math.max(0, budget - 1 - PER_CALL_MAX)
+  return Math.max(0, budget - 1 - 2 * PER_CALL_MAX)
 }
 // Reads the budget a call was given: missing or malformed means a whole flow.
 export function callBudget(param: string | null): number {
