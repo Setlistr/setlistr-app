@@ -87,6 +87,9 @@ const isListed = (p: Pick<Performance, 'data_source'>) => p.data_source === 'set
 // " · setlist.fm listing <id>" (setlist.fm's own id for the listing).
 const listedSongCount = (notes?: string | null) => { const m = /·\s*(\d+)\s+songs?/.exec(notes || ''); return m ? Number(m[1]) : 0 }
 const listedSourceId = (notes?: string | null) => { const m = /· setlist\.fm listing ([A-Za-z0-9]{1,40})$/.exec(notes || ''); return m ? m[1] : null }
+// Imports since the career reveal also keep the listing's setlist.fm page
+// (its attribution link): " · https://www.setlist.fm/setlist/….html".
+const listedUrl = (notes?: string | null) => { const m = /· (https:\/\/www\.setlist\.fm\/setlist\/[A-Za-z0-9%._~\-/]+\.html)(?: ·|$)/.exec(notes || ''); return m ? m[1] : null }
 
 function getTerritory(country?: string, city?: string): string {
   const s = ((country || '') + ' ' + (city || '')).toLowerCase()
@@ -475,6 +478,12 @@ export default function HistoryPage() {
             <p style={{ margin: '2px 0 0' }}>{[perf.venue_name, perf.city, perf.country].filter(Boolean).join(', ')}</p>
             {listedSongCount(perf.notes) > 0 && <p style={{ margin: '2px 0 0' }}>{listedSongCount(perf.notes)} songs in the setlist.fm listing</p>}
             <p style={{ margin: '8px 0 0', color: C.muted }}>Listed on setlist.fm, with a date but no start time. It wasn’t captured in Setlistr, so there’s no setlist to review, and it isn’t counted, filed or used in Proof.</p>
+            {listedUrl(perf.notes) && (
+              <a href={listedUrl(perf.notes)!} target="_blank" rel="noopener noreferrer" aria-label={`${perf.venue_name} on setlist.fm (opens setlist.fm)`}
+                style={{ display: 'inline-flex', alignItems: 'center', minHeight: 44, color: 'var(--sl-gold-text)', fontWeight: 700, textDecoration: 'none' }}>
+                View the listing on setlist.fm ↗
+              </a>
+            )}
           </div>
         )}
         {deleteErrors[perf.id] && (
