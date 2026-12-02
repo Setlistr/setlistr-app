@@ -2,9 +2,13 @@
 import { useState, useEffect, useRef } from 'react'
 import { useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
-import { ArrowRight } from 'lucide-react'
+import { ArrowRight, ChevronDown } from 'lucide-react'
 import { useSessionGuard } from '@/lib/useSessionGuard'
 import { hasEverBeenConnected } from '@/lib/teamConnectionHistory'
+import { FLOW_BUDGET, PER_CALL_MAX } from '@/lib/setlistfm-lookup'
+import { primaryBtn, secondaryBtn, textAction, CONTROL_CSS } from '@/components/ui/controls'
+import { Skeleton } from '@/components/ui/Skeleton'
+import { RevealMap, type RevealPlace } from '@/components/onboarding/RevealMap'
 
 const C = {
   bg: 'var(--sl-bg)', card: 'var(--sl-surface)',
@@ -17,41 +21,59 @@ const C = {
 
 const PRO_OPTIONS = ['SOCAN', 'ASCAP', 'BMI', 'SESAC', 'GMR', 'APRA', 'PRS', 'Other', 'Not sure']
 
-type SpotifyArtist = {
-  id: string; name: string; followers: number
-  image: string | null; genres: string[]
-}
-
-type HistoryCandidate = { mbid: string; name: string; disambiguation: string | null }
+type CandidatePreview = { listed: number; places: string[]; years: [number, number] | null }
+type HistoryCandidate = { mbid: string; name: string; disambiguation: string | null; preview: CandidatePreview | null }
+type ListedShow = { id: string | null; url: string | null; date: string; venue: string; city: string; country: string; songCount: number; songs: string[]; source: 'setlistfm' }
+type ListedShowRef = { day: string; venue: string; city: string; url: string | null }
 
 type CareerData = {
   // 'choose': setlist.fm has several artists for this name — the person picks.
   // 'failed': setlist.fm couldn't be read — not the same as finding nothing.
-  state: 'loading' | 'rich' | 'partial' | 'empty' | 'choose' | 'failed'
+  state: 'loading' | 'found' | 'empty' | 'choose' | 'failed'
+  // Everything below describes the listed shows actually loaded (shows);
+  // totalShows is setlist.fm's own listing count, context only.
   totalShows: number
-  cities: string[]
-  shows: any[]
-  estimatedMin: number
-  estimatedMax: number
+  shows: ListedShow[]
+  places: RevealPlace[]
+  countries: number
   artistName: string
-  lastfmListeners: number
-  candidates: HistoryCandidate[]
   matchedName: string
-  careerStartYear: number | null
-  // What was actually read: counts, cities and dates on the reveal describe
-  // these shows only. totalShows is setlist.fm's own listing count.
+  disambiguation: string | null
+  artistUrl: string | null
+  candidates: HistoryCandidate[]
   // partial: a page that should have held shows didn't load.
-  // complete: every listed show was read.
+  // complete: every listed show was loaded. Only then is anything called
+  // the "first" or "latest" listed (setlist.fm doesn't document its order).
   partial: boolean
   complete: boolean
+  mostListed: { titles: string[]; shows: number; setlistsWithSongs: number } | null
+  firstListed: ListedShowRef | null
 }
 
-function estimateRoyalties(totalShows: number, avgSongsPerShow: number = 10): { min: number; max: number } {
-  // Conservative PRO live performance rate: $2–8 per song per show depending on venue size
-  const min = Math.round(totalShows * avgSongsPerShow * 2)
-  const max = Math.round(totalShows * avgSongsPerShow * 8)
-  return { min, max }
+const EMPTY_CAREER: CareerData = {
+  state: 'loading', totalShows: 0, shows: [], places: [], countries: 0, artistName: '', matchedName: '',
+  disambiguation: null, artistUrl: null, candidates: [], partial: false, complete: false, mostListed: null, firstListed: null,
 }
+
+// YYYY-MM-DD (a listed calendar day) as "Oct 10, 2026", with no time zone shift.
+function fmtDay(day: string): string {
+  const [y, m, d] = day.split('-').map(Number)
+  return new Date(Date.UTC(y, m - 1, d)).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' })
+}
+// setlist.fm's DD-MM-YYYY as YYYY-MM-DD (for ordering and display only).
+function dayOf(v: string): string | null {
+  const m = /^(\d{2})-(\d{2})-(\d{4})$/.exec(v || '')
+  return m ? `${m[3]}-${m[2]}-${m[1]}` : null
+}
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
+
+// Type: the app's established scale (docs/ui-standard.md): one 28px title,
+// 15–16px body, an 11.5px label.
+const overlineStyle: React.CSSProperties = { fontSize: 11.5, fontWeight: 700, letterSpacing: '0.16em', textTransform: 'uppercase', color: 'var(--sl-gold-text)', margin: '0 0 8px' }
+const titleStyle: React.CSSProperties = { fontSize: 28, fontWeight: 800, letterSpacing: '-0.02em', lineHeight: 1.15, color: C.text, margin: 0, textWrap: 'balance', overflowWrap: 'anywhere' } as React.CSSProperties
+const bodyStyle: React.CSSProperties = { fontSize: 15, color: C.secondary, lineHeight: 1.5, margin: '8px 0 0' }
+const noteStyle: React.CSSProperties = { fontSize: 14, color: C.muted, lineHeight: 1.45, margin: '4px 0 0' }
+const linkStyle: React.CSSProperties = { color: 'var(--sl-gold-text)', fontWeight: 700, textDecoration: 'none' }
 
 export default function OnboardingPage() {
   const router = useRouter()
@@ -74,41 +96,19 @@ export default function OnboardingPage() {
   const sessionGuard = useSessionGuard(subjectId)
 
   // Career reveal state
-  const [career, setCareer] = useState<CareerData>({
-    state: 'loading',
-    totalShows: 0,
-    cities: [],
-    shows: [],
-    estimatedMin: 0,
-    estimatedMax: 0,
-    artistName: '',
-    lastfmListeners: 0,
-    candidates: [],
-    matchedName: '',
-    careerStartYear: null,
-    partial: false,
-    complete: false,
-  })
-  // What the server reports after an approved save, shown on the next step.
+  const [career, setCareer] = useState<CareerData>(EMPTY_CAREER)
+  // What the server reports after an approved save, shown in place of the
+  // approval before continuing to Home.
   const [historyResult, setHistoryResult] = useState<{ saved: number; alreadyAdded: number; undated: number; duplicates: number; complete: boolean } | null>(null)
   // Found history is only saved when the person approves it.
   const [historySaving, setHistorySaving] = useState(false)
   const [historySaveError, setHistorySaveError] = useState('')
-
-  // Career reveal animation
-  const [revealPhase, setRevealPhase] = useState(0)
-  const [countedShows, setCountedShows] = useState(0)
-  const revealRafRef = useRef<number | null>(null)
-
-  // Spotify step
-  const [spotifyQuery, setSpotifyQuery] = useState('')
-  const [spotifySearching, setSpotifySearching] = useState(false)
-  const [spotifyResults, setSpotifyResults] = useState<SpotifyArtist[]>([])
-  const [spotifyError, setSpotifyError] = useState('')
-  const [importing, setImporting] = useState(false)
-  const [selectedArtist, setSelectedArtist] = useState<SpotifyArtist | null>(null)
-  const [importDone, setImportDone] = useState(false)
-  const [importCount, setImportCount] = useState(0)
+  // What is left of this lookup flow's setlist.fm request budget
+  // (lib/setlistfm-lookup.ts): every call is given it and reports what it
+  // spent, so typing the name, choosing an artist and any retry together
+  // never exceed FLOW_BUDGET.
+  const budgetRef = useRef(FLOW_BUDGET)
+  const lastLookupRef = useRef<{ name: string; mbid: string | null }>({ name: '', mbid: null })
 
   useEffect(() => {
     const supabase = createClient()
@@ -165,70 +165,45 @@ export default function OnboardingPage() {
   // Looks the name up (or the artist the person chose) without saving
   // anything — saving waits for addHistory().
   async function loadCareerHistory(name: string, mbid: string | null) {
-    setCareer(prev => ({ ...prev, state: 'loading' }))
+    const budget = budgetRef.current
+    lastLookupRef.current = { name, mbid }
     setHistorySaveError('')
+    // A search and a page are the least a lookup needs.
+    if (budget < 2) { setCareer(prev => ({ ...prev, state: 'failed' })); return }
+    setCareer(prev => ({ ...prev, state: 'loading' }))
 
+    let data: any = null
     try {
-      const query = `artist=${encodeURIComponent(name)}${mbid ? `&mbid=${encodeURIComponent(mbid)}` : ''}`
-      const [setlistRes, lastfmRes] = await Promise.allSettled([
-        fetch(`/api/setlistfm?${query}`),
-        fetch(`/api/lastfm?artist=${encodeURIComponent(name)}`),
-      ])
+      const res = await fetch(`/api/setlistfm?artist=${encodeURIComponent(name)}&budget=${budget}${mbid ? `&mbid=${encodeURIComponent(mbid)}` : ''}`)
+      data = res.ok ? await res.json().catch(() => null) : null
+    } catch { data = null }
+    // What this call spent; when it can't say, assume the most it could.
+    budgetRef.current = Math.max(0, budget - (Number.isInteger(data?.requests) ? data.requests : Math.min(budget, PER_CALL_MAX)))
 
-      let totalShows = 0
-      let cities: string[] = []
-      let shows: any[] = []
-      let lastfmListeners = 0
-      let careerStartYear: number | null = null
-      let lookup: string = 'failed'
-      let candidates: HistoryCandidate[] = []
-      let matchedName = ''
-      let partial = false
-      let complete = false
+    const lookup: string = data?.status || 'failed'
+    const shows: ListedShow[] = Array.isArray(data?.shows) ? data.shows : []
+    const candidates: HistoryCandidate[] = Array.isArray(data?.candidates) ? data.candidates : []
+    let state: CareerData['state'] = 'empty'
+    if (lookup === 'failed') state = 'failed'
+    else if (lookup === 'ambiguous' && candidates.length > 0) state = 'choose'
+    else if (lookup === 'found' && shows.length > 0) state = 'found'
 
-      if (setlistRes.status === 'fulfilled' && setlistRes.value.ok) {
-        const data = await setlistRes.value.json()
-        lookup = data.status || 'failed'
-        totalShows = data.totalShows || 0
-        cities = data.cities || []
-        shows = data.shows || []
-        careerStartYear = data.earliestYear || null
-        candidates = data.candidates || []
-        matchedName = data.artistName || ''
-        partial = data.partial === true
-        complete = data.complete === true
-      }
-
-      if (lastfmRes.status === 'fulfilled' && lastfmRes.value.ok) {
-        const data = await lastfmRes.value.json()
-        if (data.found) lastfmListeners = data.listeners || 0
-      }
-
-      const { min, max } = estimateRoyalties(totalShows)
-
-      let state: CareerData['state'] = 'empty'
-      if (lookup === 'failed') state = 'failed'
-      else if (lookup === 'ambiguous' && candidates.length > 0) state = 'choose'
-      else if (lookup === 'found' && shows.length > 0) state = shows.length >= 10 ? 'rich' : 'partial'
-
-      setCareer({
-        state,
-        totalShows,
-        cities,
-        shows,
-        estimatedMin: min,
-        estimatedMax: max,
-        artistName: name,
-        lastfmListeners,
-        candidates,
-        matchedName,
-        careerStartYear: complete ? careerStartYear : null,
-        partial,
-        complete,
-      })
-    } catch (err) {
-      setCareer(prev => ({ ...prev, state: 'failed' }))
-    }
+    setCareer({
+      state,
+      totalShows: Number(data?.totalShows) || 0,
+      shows,
+      places: Array.isArray(data?.places) ? data.places : [],
+      countries: Number(data?.countries) || 0,
+      artistName: name,
+      matchedName: data?.artistName || '',
+      disambiguation: data?.disambiguation || null,
+      artistUrl: data?.artistUrl || null,
+      candidates,
+      partial: data?.partial === true,
+      complete: data?.complete === true,
+      mostListed: data?.mostListed || null,
+      firstListed: data?.firstListed || null,
+    })
   }
 
   async function addHistory() {
@@ -256,13 +231,15 @@ export default function OnboardingPage() {
       // same-day duplicate, all accounted for by the server.
       const complete = career.complete && undated === 0 && duplicates === 0 && data.saved + alreadyAdded === career.shows.length
       setHistoryResult({ saved: data.saved, alreadyAdded, undated, duplicates, complete })
-      setStep(3)
     } catch {
       setHistorySaveError('Those shows couldn’t be added. Try again, or continue without them.')
     } finally {
       setHistorySaving(false)
     }
   }
+
+  // Onboarding ends on Home, whatever was found or added.
+  function finish() { router.push('/app/dashboard') }
 
   async function handleStep1() {
     if (!fullName.trim() || !artistName.trim() || saving) return
@@ -310,93 +287,9 @@ export default function OnboardingPage() {
 
     // Kick off career fetch immediately — runs while step 2 renders
     fetchCareerHistory(artistName.trim())
-    setSpotifyQuery(artistName.trim())
     setSaving(false)
     setStep(2)
   }
-
-  async function searchSpotify() {
-    if (!spotifyQuery.trim()) return
-    setSpotifySearching(true); setSpotifyError(''); setSpotifyResults([])
-    try {
-      const res = await fetch(`/api/spotify-search?q=${encodeURIComponent(spotifyQuery.trim())}`)
-      if (!res.ok) throw new Error('Search failed')
-      const data = await res.json()
-      if (data.error) throw new Error(data.error)
-      setSpotifyResults(data.artists || [])
-      if (!data.artists?.length) setSpotifyError('No artists found — try a different spelling')
-    } catch (err: any) {
-      setSpotifyError(err.message || 'Search failed')
-    } finally {
-      setSpotifySearching(false)
-    }
-  }
-
-  useEffect(() => {
-    if (career.state !== 'rich' && career.state !== 'partial') return
-    // Counts the shows actually read, never setlist.fm's listing total.
-    const total = career.shows.length
-    if (total === 0) { setRevealPhase(4); return }
-    const reduced = typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
-    if (reduced) { setCountedShows(total); setRevealPhase(4); return }
-
-    let mounted = true
-    let animFrame: number | null = null
-    const duration = 1600
-
-    const t0 = setTimeout(() => {
-      if (!mounted) return
-      setRevealPhase(1)
-      const startMs = Date.now()
-      function tick() {
-        if (!mounted) return
-        const progress = Math.min((Date.now() - startMs) / duration, 1)
-        const eased = 1 - Math.pow(1 - progress, 3)
-        setCountedShows(Math.round(eased * total))
-        if (progress < 1) {
-          animFrame = requestAnimationFrame(tick)
-        } else {
-          setCountedShows(total)
-          setTimeout(() => mounted && setRevealPhase(2), 100)
-          setTimeout(() => mounted && setRevealPhase(3), 200)
-          setTimeout(() => mounted && setRevealPhase(4), 500)
-        }
-      }
-      animFrame = requestAnimationFrame(tick)
-    }, 400)
-
-    return () => {
-      mounted = false
-      clearTimeout(t0)
-      if (animFrame) cancelAnimationFrame(animFrame)
-    }
-  }, [career.state, career.shows.length])
-
-  useEffect(() => {
-    if (step === 3 && spotifyQuery.trim()) searchSpotify()
-  }, [step])
-
-  async function importFromSpotify(artist: SpotifyArtist) {
-    setSelectedArtist(artist); setImporting(true); setSpotifyError('')
-    try {
-      const res = await fetch(
-        `/api/spotify-import?artist_id=${artist.id}&artist_name=${encodeURIComponent(artist.name)}`,
-        { method: 'POST' }
-      )
-      if (!res.ok) throw new Error('Import failed')
-      const data = await res.json()
-      if (data.error) throw new Error(data.error)
-      setImportCount(data.imported || 0)
-      setImportDone(true)
-    } catch (err: any) {
-      setSpotifyError(err.message || 'Import failed')
-      setSelectedArtist(null)
-    } finally {
-      setImporting(false)
-    }
-  }
-
-  function finish() { router.push('/app/show/new') }
 
   if (checking) return (
     <div style={{ minHeight: '100svh', background: C.bg, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
@@ -429,12 +322,12 @@ export default function OnboardingPage() {
       minHeight: '100svh', background: C.bg,
       fontFamily: '"DM Sans", system-ui, sans-serif',
       display: 'flex', flexDirection: 'column',
-      alignItems: 'center', justifyContent: 'center',
+      alignItems: 'center', justifyContent: step === 1 ? 'center' : 'flex-start',
       padding: '24px 20px',
     }}>
       <div style={{ position: 'fixed', top: 0, left: '50%', transform: 'translateX(-50%)', width: '120vw', height: '55vh', pointerEvents: 'none', zIndex: 0, background: 'var(--sl-page-glow)' }} />
 
-      <div style={{ width: '100%', maxWidth: 400, position: 'relative', zIndex: 1 }}>
+      <div style={{ width: '100%', maxWidth: step === 1 ? 400 : 440, position: 'relative', zIndex: 1 }}>
 
         {/* Wordmark */}
         <div style={{ textAlign: 'center', marginBottom: 32, animation: 'fadeUp 0.3s ease' }}>
@@ -443,7 +336,7 @@ export default function OnboardingPage() {
 
         {/* Step dots */}
         <div style={{ display: 'flex', justifyContent: 'center', gap: 8, marginBottom: 24 }}>
-          {[1, 2, 3].map(s => (
+          {[1, 2].map(s => (
             <div key={s} style={{
               height: 3, borderRadius: 2,
               width: step === s ? 32 : 10,
@@ -521,333 +414,216 @@ export default function OnboardingPage() {
           </div>
         )}
 
-        {/* STEP 2: Career Reveal */}
+        {/* STEP 2: Career reveal — the listed shows loaded from setlist.fm,
+            for the artist to approve or set aside, then Home. */}
         {step === 2 && (() => {
-          // Earliest show for closing line — null-guard venue and date
-          function getYear(d: string): string | null {
-            if (!d) return null
-            const parts = d.split('-')
-            const y = parts.find(p => p.length === 4 && /^\d+$/.test(p))
-            return y || null
-          }
-          // setlist.fm dates are DD-MM-YYYY: compare them as YYYY-MM-DD.
-          const sortKey = (d: string) => { const m = /^(\d{2})-(\d{2})-(\d{4})$/.exec(d); return m ? `${m[3]}-${m[2]}-${m[1]}` : d }
-          const sortedShows = [...career.shows].sort((a, b) => {
-            const da = sortKey(String(a.eventDate || a.date || ''))
-            const db = sortKey(String(b.eventDate || b.date || ''))
-            return da < db ? -1 : da > db ? 1 : 0
-          })
-          const earliest = sortedShows[0] || null
-          const earliestVenue = earliest ? ((typeof earliest.venue === 'string' ? earliest.venue : earliest.venue?.name) || earliest.venueName || earliest.venue_name || null) : null
-          const earliestYear = earliest ? getYear(String(earliest.eventDate || earliest.date || '')) : null
-          const secondaryBtn = { width: '100%', padding: '14px', background: 'transparent', border: `1px solid ${C.border}`, borderRadius: 12, color: C.secondary, fontSize: 13, fontWeight: 600, cursor: 'pointer', fontFamily: 'inherit', marginTop: 10 } as const
-          // Nothing found is added without this explicit approval: it keeps
-          // another artist's shows — or shows the person didn't play — out of
-          // their History.
-          const addedCount = career.shows.length
-          // What these numbers describe: the shows read, against setlist.fm's
-          // own listing count. Never presented as a whole career.
+          const n = career.shows.length
+          const canRetry = budgetRef.current >= 2
+          // What these numbers describe: the listed shows loaded, against
+          // setlist.fm's own listing count. Never a whole career, and never
+          // "most recent" or "earlier": setlist.fm doesn't document its order.
           const scopeLine = career.complete
-            ? `${addedCount === 1 ? 'The one show' : `All ${addedCount} shows`} listed on setlist.fm.`
+            ? (n === 1 ? 'The one show listed on setlist.fm.' : `All ${n} shows listed on setlist.fm.`)
             : career.partial
-              ? `${addedCount} of ${career.totalShows} listed shows loaded. Some of setlist.fm’s pages didn’t load.`
-              : `The ${addedCount} most recent of ${career.totalShows} shows listed on setlist.fm.`
-          const approval = (
-            <>
-              <p style={{ fontSize: 13, color: C.secondary, margin: '0 0 14px', lineHeight: 1.5 }}>
-                Listed on setlist.fm as <strong style={{ color: C.text }}>{career.matchedName || career.artistName}</strong>. Nothing is added until you confirm.
-                {' '}Adding puts {addedCount === 1 ? 'this show' : `these ${addedCount} listed shows`} in History, marked as imported and kept separate from shows you capture.
+              ? `${n} of the ${career.totalShows} listed shows loaded. Some of setlist.fm’s pages didn’t load.`
+              : `${n} of the ${career.totalShows} shows listed on setlist.fm were loaded.`
+          const notLoaded = Math.max(0, career.totalShows - n)
+          // Display order only (newest date first); no row is called latest.
+          const rows = career.shows
+            .map((s, i) => ({ s, i, day: dayOf(s.date) }))
+            .sort((a, b) => (a.day && b.day ? (a.day < b.day ? 1 : a.day > b.day ? -1 : a.i - b.i) : a.day ? -1 : b.day ? 1 : a.i - b.i))
+
+          // One insight, only when it means something (lib/setlistfm-lookup.ts):
+          // the most-listed song, else the first listed show when every
+          // listing was loaded, else nothing.
+          const ml = career.mostListed
+          const insight = ml ? (
+            <div style={{ background: 'color-mix(in srgb, var(--sl-accent) 7%, transparent)', border: '1px solid color-mix(in srgb, var(--sl-accent) 25%, transparent)', borderRadius: 16, padding: '14px 16px' }}>
+              <p style={{ ...overlineStyle, margin: '0 0 6px' }}>{ml.titles.length > 1 ? 'Most-listed songs · tied' : 'Most-listed song'}</p>
+              <p style={{ fontSize: 20, fontWeight: 800, letterSpacing: '-0.01em', color: C.text, margin: 0, lineHeight: 1.25, overflowWrap: 'anywhere' }}>{ml.titles.join(', ')}</p>
+              <p style={{ fontSize: 14, color: C.secondary, margin: '4px 0 0', lineHeight: 1.45 }}>
+                {ml.titles.length > 1 ? 'Each in' : 'In'} {ml.shows} of the {ml.setlistsWithSongs} setlists loaded that include songs.
               </p>
-              {historySaveError && (
-                <p role="alert" style={{ fontSize: 13, color: C.red, margin: '0 0 12px' }}>{historySaveError}</p>
-              )}
-              <button onClick={addHistory} disabled={historySaving}
-                style={{ width: '100%', padding: '16px', background: C.gold, border: 'none', borderRadius: 16, color: 'var(--sl-on-accent)', fontSize: 15, fontWeight: 800, letterSpacing: '0.06em', textTransform: 'uppercase', cursor: historySaving ? 'not-allowed' : 'pointer', opacity: historySaving ? 0.7 : 1, fontFamily: 'inherit', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8 }}>
-                {historySaving ? 'Adding…' : <>That’s me — add to my history <ArrowRight size={15} strokeWidth={2.5} /></>}
-              </button>
-              <button onClick={() => setStep(3)} disabled={historySaving} style={secondaryBtn}>
-                Not me — continue without these
-              </button>
-            </>
+            </div>
+          ) : career.complete && career.firstListed ? (
+            <div style={{ background: 'color-mix(in srgb, var(--sl-accent) 7%, transparent)', border: '1px solid color-mix(in srgb, var(--sl-accent) 25%, transparent)', borderRadius: 16, padding: '14px 16px' }}>
+              <p style={{ ...overlineStyle, margin: '0 0 6px' }}>First listed show</p>
+              <p style={{ fontSize: 20, fontWeight: 800, letterSpacing: '-0.01em', color: C.text, margin: 0, lineHeight: 1.25, overflowWrap: 'anywhere' }}>{[career.firstListed.venue, career.firstListed.city].filter(Boolean).join(', ')}</p>
+              <p style={{ fontSize: 14, color: C.secondary, margin: '4px 0 0', lineHeight: 1.45 }}>
+                {fmtDay(career.firstListed.day)}
+                {career.firstListed.url && <> · <a href={career.firstListed.url} target="_blank" rel="noopener noreferrer" style={linkStyle}>setlist.fm ↗</a></>}
+              </p>
+            </div>
+          ) : null
+
+          const resultLine = historyResult && (
+            <p role="status" style={{ fontSize: 15, color: C.text, margin: 0, padding: '12px 14px', background: C.greenDim, border: '1px solid color-mix(in srgb, var(--sl-ok) 20%, transparent)', borderRadius: 12, lineHeight: 1.5 }}>
+              {historyResult.saved > 0
+                ? `${historyResult.saved} listed ${historyResult.saved === 1 ? 'show' : 'shows'} added to History as “Listed on setlist.fm”.${historyResult.alreadyAdded > 0 ? ` ${historyResult.alreadyAdded} ${historyResult.alreadyAdded === 1 ? 'was' : 'were'} already there.` : ''}`
+                : historyResult.alreadyAdded > 0
+                  ? 'These listed shows were already in your History. Nothing new was added.'
+                  : 'No listed shows were added: none had a usable date.'}
+              {historyResult.saved > 0 && historyResult.undated > 0 && ` ${historyResult.undated} without a usable date ${historyResult.undated === 1 ? 'was' : 'were'} left out.`}
+              {historyResult.duplicates > 0 && ` ${historyResult.duplicates} ${historyResult.duplicates === 1 ? 'listing had' : 'listings had'} no setlist.fm id and matched another at the same venue on the same day, so ${historyResult.duplicates === 1 ? 'it was' : 'they were'} kept as one.`}
+              {historyResult.complete && ` All ${n} shows listed on setlist.fm are in your History.`}
+            </p>
           )
+
           return (
           <div style={{ animation: 'fadeUp 0.35s ease' }}>
 
-            {/* Loading state */}
+            {/* Loading: shaped like the reveal, so nothing jumps when it arrives */}
             {career.state === 'loading' && (
-              <div style={{ background: C.card, border: '1px solid color-mix(in srgb, var(--sl-text) 4%, transparent)', borderRadius: 20, padding: '48px 28px', textAlign: 'center' }}>
-                <div style={{ width: 48, height: 48, borderRadius: '50%', border: `1.5px solid ${C.gold}`, animation: 'breathe 1.8s ease-in-out infinite', margin: '0 auto 20px' }} />
-                <p style={{ fontSize: 15, color: C.secondary, margin: 0 }}>Searching your performance history...</p>
-                <p style={{ fontSize: 13, color: C.muted, margin: '6px 0 0' }}>This only takes a moment.</p>
+              <div aria-busy="true">
+                <p role="status" style={{ position: 'absolute', width: 1, height: 1, overflow: 'hidden', clip: 'rect(0 0 0 0)', whiteSpace: 'nowrap' }}>Checking setlist.fm for listed shows…</p>
+                <Skeleton w={150} h={13} />
+                <Skeleton w="62%" h={30} mt={10} />
+                <Skeleton w="80%" h={16} mt={12} />
+                <Skeleton h="auto" mt={16} r={16} style={{ aspectRatio: '400 / 268' }} />
+                <Skeleton h={88} mt={16} r={16} />
+                <Skeleton h={52} mt={16} r={14} />
               </div>
             )}
 
-            {/* Rich history found */}
-            {career.state === 'rich' && (
-              <div style={{ background: C.card, border: '1px solid color-mix(in srgb, var(--sl-text) 4%, transparent)', borderRadius: 20, padding: '32px 28px' }}>
-                {/* Count-up heading */}
-                <div style={{ marginBottom: 24, opacity: revealPhase >= 1 ? 1 : 0, transition: 'opacity 0.3s ease' }}>
-                  <p style={{ fontSize: 11, fontWeight: 700, letterSpacing: '0.13em', textTransform: 'uppercase', color: C.gold, margin: '0 0 8px' }}>Found on setlist.fm</p>
-                  <h2 style={{ fontSize: 36, fontWeight: 800, color: C.text, margin: '0 0 6px', letterSpacing: '-0.02em', lineHeight: 1.1 }}>
-                    <span style={{ fontFamily: '"DM Mono", monospace', color: C.gold }}>{countedShows}</span>
-                    {' '}
-                    <span style={{ opacity: revealPhase >= 2 ? 1 : 0, transition: 'opacity 0.4s ease' }}>listed shows</span>
-                  </h2>
-                  {revealPhase >= 2 && (
-                    <p style={{ fontSize: 13, color: C.muted, margin: '0 0 6px', lineHeight: 1.5 }}>{scopeLine}</p>
+            {/* Listed shows loaded */}
+            {career.state === 'found' && (
+              <section aria-labelledby="rv-title" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+                <header>
+                  <p style={overlineStyle}>Listed on setlist.fm</p>
+                  <h1 id="rv-title" style={titleStyle}>{plural(n, 'listed show', 'listed shows')}</h1>
+                  <p style={bodyStyle}>
+                    As <b style={{ color: C.text, fontWeight: 700 }}>{career.matchedName || career.artistName}</b>{career.disambiguation ? `, ${career.disambiguation}` : ''}
+                    {career.artistUrl && <> · <a href={career.artistUrl} target="_blank" rel="noopener noreferrer" style={linkStyle}>setlist.fm page ↗</a></>}
+                  </p>
+                  <p style={noteStyle}>{scopeLine}</p>
+                </header>
+
+                <RevealMap places={career.places} countries={career.countries} loaded={n} />
+
+                {insight}
+
+                {/* The shows themselves, collapsed: each with its own setlist.fm link. */}
+                <details className="sb-more" style={{ borderTop: '1px solid var(--sl-line)', borderBottom: '1px solid var(--sl-line)' }}>
+                  <summary style={{ minHeight: 48, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, fontSize: 15, fontWeight: 600, color: C.text }}>
+                    <span>{career.complete ? (n === 1 ? 'The listed show' : `The ${n} listed shows`) : `The ${n} listed shows loaded`}</span>
+                    <ChevronDown className="sb-chev" size={18} aria-hidden="true" style={{ color: C.muted, flexShrink: 0, transition: 'transform 0.15s ease' }} />
+                  </summary>
+                  <ul style={{ listStyle: 'none', margin: 0, padding: '0 0 8px' }}>
+                    {rows.map(({ s, i, day }) => (
+                      <li key={s.id || `${s.date}-${i}`} style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '6px 0', borderTop: '1px solid var(--sl-line)' }}>
+                        <span style={{ flex: 1, minWidth: 0 }}>
+                          <span style={{ display: 'block', fontSize: 15, fontWeight: 600, color: C.text, overflowWrap: 'anywhere' }}>{s.venue || 'Venue not listed'}</span>
+                          <span style={{ display: 'block', fontSize: 13, color: C.muted }}>{[day ? fmtDay(day) : 'No date listed', s.city].filter(Boolean).join(' · ')}</span>
+                        </span>
+                        {s.url && (
+                          <a href={s.url} target="_blank" rel="noopener noreferrer" aria-label={`${s.venue || 'This listing'}${day ? `, ${fmtDay(day)}` : ''}, on setlist.fm`}
+                            style={{ ...textAction, fontSize: 13.5, flexShrink: 0 }}>setlist.fm ↗</a>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                  {!career.complete && notLoaded > 0 && (
+                    <p style={{ ...noteStyle, margin: '0 0 12px' }}>{plural(notLoaded, 'more listing on setlist.fm wasn’t', 'more listings on setlist.fm weren’t')} loaded.</p>
                   )}
-                  {revealPhase >= 2 && career.cities.length > 0 && (
-                    <p style={{ fontSize: 15, color: C.secondary, margin: 0, lineHeight: 1.5 }}>
-                      {career.cities.slice(0, 3).join(', ')}{career.cities.length > 3 ? ` and ${career.cities.length - 3} more cities.` : '.'}
+                </details>
+
+                {historyResult ? (
+                  <>
+                    {resultLine}
+                    <button onClick={finish} style={primaryBtn}>Continue to Home <ArrowRight size={16} strokeWidth={2.5} aria-hidden="true" /></button>
+                  </>
+                ) : (
+                  <>
+                    {/* Nothing is added without this explicit approval: it keeps
+                        another artist's shows, or shows the person didn't play,
+                        out of their History. */}
+                    <p style={{ fontSize: 14, color: C.secondary, margin: 0, lineHeight: 1.5 }}>
+                      <b style={{ color: C.text, fontWeight: 600 }}>Nothing is added until you say so.</b> Added shows stay labelled “Listed on setlist.fm” in History, and aren’t counted on your record, claim sheets or Proof.
                     </p>
-                  )}
-                </div>
-
-                {/* Stat chips — staggered entry */}
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, marginBottom: 20 }}>
-                  <div style={{ background: C.goldDim, border: `1px solid ${C.borderGold}`, borderRadius: 12, padding: '14px 16px', opacity: 0, animation: revealPhase >= 3 ? 'fadeUp 0.35s ease forwards' : 'none' }}>
-                    <p style={{ fontSize: 24, fontWeight: 800, color: C.gold, margin: '0 0 2px', letterSpacing: '-0.02em', fontFamily: '"DM Mono", monospace' }}>{career.shows.length}</p>
-                    <p style={{ fontSize: 11, color: C.muted, margin: 0, letterSpacing: '0.06em', textTransform: 'uppercase' }}>Listed shows read</p>
-                  </div>
-                  <div style={{ background: 'color-mix(in srgb, var(--sl-text) 3%, transparent)', border: `1px solid ${C.border}`, borderRadius: 12, padding: '14px 16px', opacity: 0, animation: revealPhase >= 3 ? 'fadeUp 0.35s 100ms ease forwards' : 'none' }}>
-                    <p style={{ fontSize: 24, fontWeight: 800, color: C.text, margin: '0 0 2px', letterSpacing: '-0.02em', fontFamily: '"DM Mono", monospace' }}>{career.cities.length}</p>
-                    <p style={{ fontSize: 11, color: C.muted, margin: 0, letterSpacing: '0.06em', textTransform: 'uppercase' }}>Cities in these</p>
-                  </div>
-                </div>
-
-                <div style={{ background: 'color-mix(in srgb, var(--sl-text) 3%, transparent)', border: `1px solid ${C.border}`, borderRadius: 12, padding: '16px', marginBottom: 20, opacity: 0, animation: revealPhase >= 3 ? 'fadeUp 0.35s 200ms ease forwards' : 'none' }}>
-                  <p style={{ fontSize: 13, color: C.secondary, margin: 0, lineHeight: 1.5 }}>
-                    We found part of your performance history. Review it and add your setlists to build your record. Royalty eligibility depends on your PRO&apos;s rules.
-                  </p>
-                </div>
-
-                {approval}
-
-                {/* Closing line — only when every listed show was read, so the
-                    earliest one read really is the first listed. */}
-                {revealPhase >= 4 && career.complete && earliestVenue && earliestYear && (
-                  <p style={{ fontSize: 12, color: C.secondary, margin: '10px 0 0', textAlign: 'center', opacity: 0, animation: 'fadeUp 0.4s ease forwards', lineHeight: 1.5 }}>
-                    First listed show: {earliestVenue}, {earliestYear}.
-                  </p>
+                    {historySaveError && <p role="alert" style={{ fontSize: 14, color: C.red, margin: 0 }}>{historySaveError}</p>}
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                      <button onClick={addHistory} disabled={historySaving} className="sb-btn" style={{ ...primaryBtn, opacity: historySaving ? 0.7 : 1, cursor: historySaving ? 'not-allowed' : 'pointer' }}>
+                        {historySaving ? 'Adding…' : n === 1 ? 'That’s me — add this show to History' : `That’s me — add these ${n} to History`}
+                      </button>
+                      <button onClick={finish} disabled={historySaving} style={{ ...textAction, alignSelf: 'center' }}>
+                        Not me — continue without these
+                      </button>
+                    </div>
+                  </>
                 )}
-              </div>
+              </section>
             )}
 
-            {/* Partial history */}
-            {career.state === 'partial' && (
-              <div style={{ background: C.card, border: '1px solid color-mix(in srgb, var(--sl-text) 4%, transparent)', borderRadius: 20, padding: '32px 28px' }}>
-                <div style={{ marginBottom: 20, opacity: revealPhase >= 1 ? 1 : 0, transition: 'opacity 0.3s ease' }}>
-                  <p style={{ fontSize: 11, fontWeight: 700, letterSpacing: '0.13em', textTransform: 'uppercase', color: C.gold, margin: '0 0 8px' }}>Your career, started</p>
-                  <h2 style={{ fontSize: 36, fontWeight: 800, color: C.text, margin: '0 0 8px', letterSpacing: '-0.02em', lineHeight: 1.1 }}>
-                    <span style={{ fontFamily: '"DM Mono", monospace', color: C.gold }}>{countedShows}</span>
-                    {' '}
-                    <span style={{ opacity: revealPhase >= 2 ? 1 : 0, transition: 'opacity 0.4s ease' }}>listed {career.shows.length === 1 ? 'show' : 'shows'}</span>
-                  </h2>
-                  {revealPhase >= 2 && (
-                    <p style={{ fontSize: 15, color: C.secondary, margin: 0, lineHeight: 1.5 }}>
-                      {scopeLine} setlist.fm lists only shows someone has added there.
-                    </p>
-                  )}
-                </div>
-
-                <div style={{ background: 'color-mix(in srgb, var(--sl-text) 3%, transparent)', border: `1px solid ${C.border}`, borderRadius: 12, padding: '16px', marginBottom: 20, opacity: 0, animation: revealPhase >= 3 ? 'fadeUp 0.35s ease forwards' : 'none' }}>
-                  <p style={{ fontSize: 13, color: C.secondary, margin: 0, lineHeight: 1.5 }}>Played more shows? Add any that are missing.</p>
-                </div>
-
-                {approval}
-
-                {/* Closing line — only when every listed show was read, so the
-                    earliest one read really is the first listed. */}
-                {revealPhase >= 4 && career.complete && earliestVenue && earliestYear && (
-                  <p style={{ fontSize: 12, color: C.secondary, margin: '10px 0 0', textAlign: 'center', opacity: 0, animation: 'fadeUp 0.4s ease forwards', lineHeight: 1.5 }}>
-                    First listed show: {earliestVenue}, {earliestYear}.
-                  </p>
-                )}
-              </div>
-            )}
-
-            {/* Several setlist.fm artists share this name — the person chooses */}
+            {/* Several setlist.fm artists share this name — the person chooses.
+                A candidate without a preview (not needed, or it didn't load)
+                is still a choice. */}
             {career.state === 'choose' && (
-              <div style={{ background: C.card, border: '1px solid color-mix(in srgb, var(--sl-text) 4%, transparent)', borderRadius: 20, padding: '32px 28px' }}>
-                <p style={{ fontSize: 11, fontWeight: 700, letterSpacing: '0.13em', textTransform: 'uppercase', color: C.gold, margin: '0 0 8px' }}>Your past shows</p>
-                <h2 style={{ fontSize: 24, fontWeight: 800, color: C.text, margin: '0 0 8px', letterSpacing: '-0.02em', lineHeight: 1.2 }}>
-                  Which one is you?
-                </h2>
-                <p style={{ fontSize: 13, color: C.secondary, margin: '0 0 16px', lineHeight: 1.5 }}>
-                  setlist.fm lists more than one artist for “{career.artistName}”. Choosing keeps another artist’s shows out of your record.
-                </p>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                  {career.candidates.map(c => (
-                    <button key={c.mbid} onClick={() => loadCareerHistory(career.artistName, c.mbid)}
-                      style={{ width: '100%', textAlign: 'left', padding: '12px 14px', background: 'color-mix(in srgb, var(--sl-text) 3%, transparent)', border: `1px solid ${C.border}`, borderRadius: 12, cursor: 'pointer', fontFamily: 'inherit' }}>
-                      <span style={{ display: 'block', fontSize: 14, fontWeight: 700, color: C.text }}>{c.name}</span>
-                      {c.disambiguation && <span style={{ display: 'block', fontSize: 12, color: C.muted, marginTop: 2 }}>{c.disambiguation}</span>}
-                    </button>
-                  ))}
+              <section aria-labelledby="rv-choose">
+                <p style={overlineStyle}>Your past shows</p>
+                <h1 id="rv-choose" style={titleStyle}>Which one is you?</h1>
+                <p style={bodyStyle}>setlist.fm lists more than one artist for “{career.artistName}”. Choosing keeps another artist’s shows out of your History.</p>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 16 }}>
+                  {career.candidates.map(c => {
+                    const p = c.preview
+                    const previewLine = p && (p.listed === 0 ? 'No listed shows'
+                      : `${plural(p.listed, 'listed show', 'listed shows')}${p.years ? `, ${p.years[0] === p.years[1] ? p.years[0] : `${p.years[0]}–${p.years[1]}`}` : ''}${p.places.length ? ` · including shows in ${p.places.join(' and ')}` : ''}`)
+                    return (
+                      <button key={c.mbid} onClick={() => loadCareerHistory(career.artistName, c.mbid)} className="sb-btn"
+                        style={{ width: '100%', minHeight: 56, textAlign: 'left', padding: '12px 14px', background: 'var(--sl-raised, var(--sl-surface))', border: `1px solid ${C.border}`, borderRadius: 14, cursor: 'pointer', fontFamily: 'inherit' }}>
+                        <span style={{ display: 'block', fontSize: 16, fontWeight: 700, color: C.text }}>{c.name}</span>
+                        {c.disambiguation && <span style={{ display: 'block', fontSize: 14, color: C.secondary, marginTop: 2 }}>{c.disambiguation}</span>}
+                        {previewLine && <span style={{ display: 'block', fontSize: 13, color: C.muted, marginTop: 2 }}>{previewLine}</span>}
+                      </button>
+                    )
+                  })}
                 </div>
-                <button onClick={() => setStep(3)} style={secondaryBtn}>
-                  None of these — continue
-                </button>
-              </div>
+                <button onClick={finish} style={{ ...textAction, marginTop: 8 }}>None of these — continue</button>
+              </section>
             )}
 
             {/* setlist.fm couldn't be read — never shown as "no history" */}
             {career.state === 'failed' && (
-              <div style={{ background: C.card, border: '1px solid color-mix(in srgb, var(--sl-text) 4%, transparent)', borderRadius: 20, padding: '32px 28px' }}>
-                <p style={{ fontSize: 11, fontWeight: 700, letterSpacing: '0.13em', textTransform: 'uppercase', color: C.muted, margin: '0 0 8px' }}>Your past shows</p>
-                <h2 style={{ fontSize: 24, fontWeight: 800, color: C.text, margin: '0 0 8px', letterSpacing: '-0.02em', lineHeight: 1.2 }}>
-                  We couldn’t check for past shows right now.
-                </h2>
-                <p style={{ fontSize: 13, color: C.secondary, margin: '0 0 20px', lineHeight: 1.5 }}>
-                  setlist.fm didn’t respond. This doesn’t mean nothing is listed. You can try again, or continue and set up your first show.
-                </p>
-                <button onClick={() => loadCareerHistory(career.artistName || artistName.trim(), null)}
-                  style={{ width: '100%', padding: '16px', background: C.gold, border: 'none', borderRadius: 16, color: 'var(--sl-on-accent)', fontSize: 15, fontWeight: 800, letterSpacing: '0.06em', textTransform: 'uppercase', cursor: 'pointer', fontFamily: 'inherit' }}>
-                  Try again
-                </button>
-                <button onClick={() => setStep(3)} style={secondaryBtn}>
-                  Continue without past shows
-                </button>
-              </div>
+              <section aria-labelledby="rv-failed">
+                <p style={{ ...overlineStyle, color: C.muted }}>Your past shows</p>
+                <h1 id="rv-failed" style={titleStyle}>We couldn’t check setlist.fm just now.</h1>
+                <p style={bodyStyle}>This doesn’t mean nothing is listed. {canRetry ? 'You can try again, or continue to Home.' : 'Continue to Home; you can still capture and upload shows.'}</p>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginTop: 20 }}>
+                  <button onClick={finish} style={primaryBtn}>Continue to Home <ArrowRight size={16} strokeWidth={2.5} aria-hidden="true" /></button>
+                  {canRetry && <button onClick={() => loadCareerHistory(lastLookupRef.current.name || artistName.trim(), lastLookupRef.current.mbid)} style={secondaryBtn}>Try again</button>}
+                </div>
+              </section>
             )}
 
-            {/* Empty state — no history found */}
+            {/* Nothing listed under this name */}
             {career.state === 'empty' && (
-              <div style={{ background: C.card, border: '1px solid color-mix(in srgb, var(--sl-text) 4%, transparent)', borderRadius: 20, padding: '32px 28px' }}>
-                <p style={{ fontSize: 11, fontWeight: 700, letterSpacing: '0.13em', textTransform: 'uppercase', color: C.muted, margin: '0 0 8px' }}>Your career</p>
-                <h2 style={{ fontSize: 28, fontWeight: 800, color: C.text, margin: '0 0 8px', letterSpacing: '-0.02em', lineHeight: 1.2 }}>
-                  Your live record starts here.
-                </h2>
-                <p style={{ fontSize: 15, color: C.secondary, margin: '0 0 12px', lineHeight: 1.5 }}>
-                  Setlistr didn&apos;t find past shows under this artist name. That only means we haven&apos;t found them, not that no record of your performances exists.
-                </p>
-                <p style={{ fontSize: 15, color: C.secondary, margin: '0 0 20px', lineHeight: 1.5 }}>
-                  Keep a record of the songs you perform live. Eligible performances may qualify for royalties under your PRO&apos;s rules; Setlistr helps you prepare the details for your own filing.
-                </p>
-
-                <div style={{ background: 'color-mix(in srgb, var(--sl-text) 3%, transparent)', border: `1px solid ${C.border}`, borderRadius: 12, padding: '16px', marginBottom: 20 }}>
-                  <p style={{ fontSize: 15, fontWeight: 700, color: C.gold, margin: '0 0 4px' }}>Your record starts with your next show.</p>
-                  <p style={{ fontSize: 13, color: C.muted, margin: 0, lineHeight: 1.5 }}>
-                    The first show you capture becomes the beginning of your career archive. Every show after that builds it.
-                  </p>
+              <section aria-labelledby="rv-empty">
+                <p style={{ ...overlineStyle, color: C.muted }}>Your past shows</p>
+                <h1 id="rv-empty" style={titleStyle}>Nothing listed on setlist.fm for “{career.matchedName || career.artistName}”.</h1>
+                <p style={bodyStyle}>That only means it isn’t listed there. Your Setlistr record counts the shows you capture here, from your next set on.</p>
+                <div style={{ marginTop: 20 }}>
+                  <button onClick={finish} style={primaryBtn}>Continue to Home <ArrowRight size={16} strokeWidth={2.5} aria-hidden="true" /></button>
                 </div>
-
-                <button onClick={() => setStep(3)}
-                  style={{ width: '100%', padding: '16px', background: C.gold, border: 'none', borderRadius: 16, color: 'var(--sl-on-accent)', fontSize: 15, fontWeight: 800, letterSpacing: '0.06em', textTransform: 'uppercase', cursor: 'pointer', fontFamily: 'inherit', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8 }}>
-                  Begin my record <ArrowRight size={15} strokeWidth={2.5} />
-                </button>
-              </div>
+              </section>
             )}
           </div>
           )
         })()}
 
-        {/* STEP 3: Spotify */}
-        {step === 3 && (
-          <div style={{ animation: 'fadeUp 0.3s ease' }}>
-            {/* What the approved save actually did, as the server reported it. */}
-            {historyResult && (
-              <p role="status" style={{ fontSize: 13, color: C.secondary, margin: '0 0 10px', padding: '10px 14px', background: C.greenDim, border: '1px solid color-mix(in srgb, var(--sl-ok) 20%, transparent)', borderRadius: 12, lineHeight: 1.5 }}>
-                {historyResult.saved > 0
-                  ? `${historyResult.saved} listed ${historyResult.saved === 1 ? 'show' : 'shows'} added to History, marked as imported.${historyResult.alreadyAdded > 0 ? ` ${historyResult.alreadyAdded} ${historyResult.alreadyAdded === 1 ? 'was' : 'were'} already there.` : ''}`
-                  : historyResult.alreadyAdded > 0
-                    ? 'These listed shows were already in your History. Nothing new was added.'
-                    : 'No listed shows were added: none had a usable date.'}
-                {historyResult.saved > 0 && historyResult.undated > 0 && ` ${historyResult.undated} without a usable date ${historyResult.undated === 1 ? 'was' : 'were'} left out.`}
-                {historyResult.duplicates > 0 && ` ${historyResult.duplicates} ${historyResult.duplicates === 1 ? 'listing had' : 'listings had'} no setlist.fm id and matched another at the same venue on the same day, so ${historyResult.duplicates === 1 ? 'it was' : 'they were'} kept as one.`}
-                {historyResult.complete && ` All ${career.shows.length} shows listed on setlist.fm are in your History.`}
-              </p>
-            )}
-            <div style={{ background: C.card, border: '1px solid color-mix(in srgb, var(--sl-text) 4%, transparent)', borderRadius: 20, padding: '32px 28px', marginBottom: 10 }}>
-              {importDone ? (
-                <div style={{ textAlign: 'center' }}>
-                  <div style={{ width: 56, height: 56, borderRadius: '50%', background: C.greenDim, border: '1px solid color-mix(in srgb, var(--sl-ok) 25%, transparent)', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 16px', fontSize: 24 }}>✓</div>
-                  <h2 style={{ fontSize: 20, fontWeight: 800, color: C.text, margin: '0 0 6px', letterSpacing: '-0.02em' }}>
-                    {importCount} songs ready.
-                  </h2>
-                  <p style={{ fontSize: 13, color: C.secondary, margin: '0 0 6px', lineHeight: 1.5 }}>
-                    Your catalog is loaded. The first time you play one of these live, it joins your record.
-                  </p>
-                  <p style={{ fontSize: 12, color: C.muted, margin: '0 0 24px' }}>
-                    Songs you actually perform will always rank first.
-                  </p>
-                  <button onClick={finish}
-                    style={{ width: '100%', padding: '14px', background: C.gold, border: 'none', borderRadius: 12, color: 'var(--sl-on-accent)', fontSize: 13, fontWeight: 800, letterSpacing: '0.08em', textTransform: 'uppercase', cursor: 'pointer', fontFamily: 'inherit', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8 }}>
-                    Let's play a show <ArrowRight size={15} strokeWidth={2.5} />
-                  </button>
-                </div>
-              ) : (
-                <>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 16 }}>
-                    <div style={{ width: 32, height: 32, borderRadius: '50%', background: 'rgba(30,215,96,0.1)', border: '1px solid rgba(30,215,96,0.2)', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
-                      <svg width="14" height="14" viewBox="0 0 24 24" fill="#1ed760"><path d="M12 0C5.4 0 0 5.4 0 12s5.4 12 12 12 12-5.4 12-12S18.66 0 12 0zm5.521 17.34c-.24.359-.66.48-1.021.24-2.82-1.74-6.36-2.101-10.561-1.141-.418.122-.779-.179-.899-.539-.12-.421.18-.78.54-.9 4.56-1.021 8.52-.6 11.64 1.32.42.18.479.659.301 1.02zm1.44-3.3c-.301.42-.841.6-1.262.3-3.239-1.98-8.159-2.58-11.939-1.38-.479.12-1.02-.12-1.14-.6-.12-.48.12-1.021.6-1.141C9.6 9.9 15 10.561 18.72 12.84c.361.181.54.78.241 1.2zm.12-3.36C15.24 8.4 8.82 8.16 5.16 9.301c-.6.179-1.2-.181-1.38-.721-.18-.601.18-1.2.72-1.381 4.26-1.26 11.28-1.02 15.721 1.621.539.3.719 1.02.419 1.56-.299.421-1.02.599-1.559.3z"/></svg>
-                    </div>
-                    <div>
-                      <h2 style={{ fontSize: 22, fontWeight: 800, color: C.text, margin: 0, letterSpacing: '-0.02em' }}>Load your catalog.</h2>
-                      <p style={{ fontSize: 12, color: C.muted, margin: 0 }}>We'll listen for these songs at every show.</p>
-                    </div>
-                  </div>
-
-                  <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
-                    <input
-                      type="text" value={spotifyQuery}
-                      onChange={e => setSpotifyQuery(e.target.value)}
-                      onKeyDown={e => e.key === 'Enter' && searchSpotify()}
-                      placeholder="Search Spotify for your artist name"
-                      style={{ flex: 1, background: C.input, border: `1px solid var(--sl-input-line)`, borderRadius: 10, padding: '12px 14px', color: C.text, fontSize: 14, fontFamily: 'inherit', outline: 'none' }}
-                    />
-                    <button onClick={searchSpotify} disabled={spotifySearching}
-                      style={{ padding: '12px 16px', background: C.gold, border: 'none', borderRadius: 10, color: 'var(--sl-on-accent)', fontSize: 13, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit', whiteSpace: 'nowrap' }}>
-                      {spotifySearching ? '...' : 'Search'}
-                    </button>
-                  </div>
-
-                  {spotifyError && (
-                    <p style={{ fontSize: 13, color: C.red, margin: '0 0 12px' }}>{spotifyError}</p>
-                  )}
-
-                  {spotifyResults.map(artist => (
-                    <button key={artist.id} onClick={() => importFromSpotify(artist)}
-                      disabled={importing}
-                      style={{ width: '100%', display: 'flex', alignItems: 'center', gap: 12, padding: '12px', background: selectedArtist?.id === artist.id ? C.goldDim : 'color-mix(in srgb, var(--sl-text) 3%, transparent)', border: `1px solid ${selectedArtist?.id === artist.id ? C.borderGold : C.border}`, borderRadius: 12, cursor: importing ? 'not-allowed' : 'pointer', marginBottom: 8, fontFamily: 'inherit', transition: 'all 0.15s ease' }}>
-                      {artist.image && (
-                        <img src={artist.image} alt={artist.name} style={{ width: 40, height: 40, borderRadius: 8, objectFit: 'cover', flexShrink: 0 }} />
-                      )}
-                      <div style={{ textAlign: 'left', flex: 1 }}>
-                        <p style={{ fontSize: 14, fontWeight: 700, color: C.text, margin: 0 }}>{artist.name}</p>
-                        <p style={{ fontSize: 12, color: C.muted, margin: 0 }}>{artist.followers.toLocaleString()} followers</p>
-                      </div>
-                      {selectedArtist?.id === artist.id && importing && (
-                        <div style={{ width: 16, height: 16, borderRadius: '50%', border: `1.5px solid ${C.goldDim}`, borderTopColor: C.gold, animation: 'spin 0.7s linear infinite' }} />
-                      )}
-                    </button>
-                  ))}
-                </>
-              )}
-            </div>
-
-            {!importDone && (
-              <button onClick={finish}
-                style={{ width: '100%', padding: '14px', background: 'transparent', border: `1px solid ${C.border}`, borderRadius: 12, color: C.muted, fontSize: 13, fontWeight: 600, cursor: 'pointer', fontFamily: 'inherit' }}>
-                I'll add songs during my first show
-              </button>
-            )}
-          </div>
+        {step === 1 && (
+          <p style={{ textAlign: 'center', fontSize: 13, color: C.muted, marginTop: 16 }}>Your live record starts here</p>
         )}
-
-        <p style={{ textAlign: 'center', fontSize: 13, color: C.muted, marginTop: 16 }}>
-          {step === 1 ? 'Your live record starts here' : step === 2 ? 'Performance data you confirm · Not financial advice' : 'Your record starts tonight.'}
-        </p>
 
         <style>{`
           @import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;600;700;800&family=DM+Mono:wght@400;500;700&display=swap');
           @keyframes fadeUp { from{opacity:0;transform:translateY(12px)} to{opacity:1;transform:translateY(0)} }
           @keyframes spin { to{transform:rotate(360deg)} }
           @keyframes breathe { 0%,100%{transform:scale(1);opacity:.3} 50%{transform:scale(1.2);opacity:.8} }
+          @media (prefers-reduced-motion: reduce) { * { animation: none !important; } }
           * { -webkit-tap-highlight-color: transparent; box-sizing: border-box; }
           input::placeholder { color: var(--sl-text-3); }
           input:focus { outline: none; }
           button:active { transform: scale(0.98); }
+          ${CONTROL_CSS}
         `}</style>
       </div>
     </div>

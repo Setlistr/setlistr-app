@@ -108,6 +108,16 @@ const rowLabel: React.CSSProperties = { flex: 1, minWidth: 0, fontSize: 'var(--d
 const rowSmall: React.CSSProperties = { display: 'block', fontSize: 13, color: 'var(--sl-text-3)', marginTop: 1 }
 const rowValue: React.CSSProperties = { textAlign: 'right', fontSize: 'var(--d-value, 16px)', fontWeight: 600, color: 'var(--sl-text)', fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }
 const unit: React.CSSProperties = { fontWeight: 400, color: 'var(--sl-text-3)' }
+
+// Dismissing the optional Spotify row is remembered per signed-in account on
+// this device (the account is in the key, as lib/claim-progress.ts does).
+const spotifyRowDismissedKey = (viewerId: string) => `setlistr:home-spotify-row-dismissed:${viewerId}`
+function readSpotifyRowDismissed(viewerId: string): boolean {
+  try { return window.localStorage.getItem(spotifyRowDismissedKey(viewerId)) === '1' } catch { return false }
+}
+function writeSpotifyRowDismissed(viewerId: string) {
+  try { window.localStorage.setItem(spotifyRowDismissedKey(viewerId), '1') } catch { /* storage unavailable */ }
+}
 const sectionHeading: React.CSSProperties = { fontSize: 14, fontWeight: 600, color: 'var(--sl-text-2)', margin: '40px 0 4px' }
 const primaryButton: React.CSSProperties = { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', minHeight: 48, padding: '0 20px', borderRadius: 14, border: 'none', fontFamily: SANS, fontSize: 16, fontWeight: 700, cursor: 'pointer', background: 'var(--sl-gold)', color: 'var(--sl-on-gold)' }
 const secondaryButton: React.CSSProperties = { ...primaryButton, background: 'var(--sl-surface)', color: 'var(--sl-text)' }
@@ -166,6 +176,10 @@ export default function DashboardPage() {
   const [careerStartYear, setCareerStartYear]   = useState<number>(0)
   // How the record is counted: on demand, behind the information button.
   const [countInfoOpen, setCountInfoOpen]       = useState(false)
+  // The optional "Add your released songs" row (welcome state, own
+  // workspace): shown only once this account is known to have no songs
+  // imported from Spotify and hasn't dismissed the row on this device.
+  const [spotifyRow, setSpotifyRow]             = useState<'unknown' | 'show' | 'hide'>('unknown')
 
   // Gated on `resolved` (not just present-but-still-validating `actingAs`) so
   // this never runs before the provider has finished checking a saved value
@@ -591,6 +605,24 @@ export default function DashboardPage() {
   const showLoading   = loading || dataFor !== (actingAs ? actingAs.artist_id : 'own')
   const linkRow: React.CSSProperties = { ...rowBase, width: '100%', background: 'none', border: 'none', borderBottom: '1px solid var(--sl-line)', cursor: 'pointer', fontFamily: SANS, textAlign: 'left' }
 
+  // Listed history (setlist.fm listings the artist added): never counted on
+  // the record; the welcome points to it in History.
+  const listedCount = performances.filter(p => p.data_source === 'setlistfm_imported').length
+  const welcoming = !showLoading && !loadFailed && record.count === 0
+  useEffect(() => {
+    if (!welcoming || actingAs || !userId) { setSpotifyRow('hide'); return }
+    if (readSpotifyRowDismissed(userId)) { setSpotifyRow('hide'); return }
+    let cancelled = false
+    createClient().from('user_songs').select('id', { count: 'exact', head: true })
+      .eq('user_id', userId).eq('source', 'spotify_import')
+      .then(({ count, error }) => { if (!cancelled) setSpotifyRow(!error && count === 0 ? 'show' : 'hide') })
+    return () => { cancelled = true }
+  }, [welcoming, actingAs, userId])
+  function dismissSpotifyRow() {
+    if (userId) writeSpotifyRowDismissed(userId)
+    setSpotifyRow('hide')
+  }
+
   // ── "What's happening now" rows: compact, above the record, never
   //    instead of it. Same destinations and actions as before. ──
   // A link back into live capture only for the person whose capture it is
@@ -766,12 +798,41 @@ export default function DashboardPage() {
         <h1 style={{ fontSize: 26, fontWeight: 800, letterSpacing: '-0.02em', lineHeight: 1.15, color: 'var(--sl-text)', margin: '0 0 8px', textWrap: 'balance', overflowWrap: 'anywhere' } as React.CSSProperties}>
           {welcomeName ? `Welcome, ${welcomeName}.` : 'Welcome to Setlistr.'}
         </h1>
+        {/* Never "starting over": shows played before Setlistr stay the
+           artist's history; the record counts the shows captured here. */}
         <p style={{ ...captionStyle, margin: 0 }}>
           <b style={{ color: 'var(--sl-text)', fontWeight: 600 }}>
-            {actingAs ? `The record starts with ${possessive(actingAs.artist_name)} first show.` : 'Your record starts with your first show.'}
+            {actingAs
+              ? `${possessive(actingAs.artist_name)} Setlistr record counts the shows captured here, from the next set on.`
+              : 'Your Setlistr record counts the shows you capture here, from your next set on.'}
           </b>
           {canCapture && <> {scheduledBand ? 'Tap tonight’s booking, or the gold button, when the set starts.' : 'Tap the gold button when the set starts.'} Played already? You can <Link href="/app/upload/new" style={{ color: 'var(--sl-gold-text)', fontWeight: 600 }}>upload a recording</Link>.</>}
         </p>
+        {(listedCount > 0 || spotifyRow === 'show') && (
+          <div style={{ marginTop: 20, borderTop: '1px solid var(--sl-line)' }}>
+            {listedCount > 0 && (
+              <Link href="/app/history" style={{ ...linkRow, color: 'inherit', textDecoration: 'none' }}>
+                <span style={rowLabel}>
+                  <span style={{ color: 'var(--sl-text)', fontWeight: 600 }}>Listed on setlist.fm</span>
+                  <span style={rowSmall}>{listedCount} {listedCount === 1 ? 'listing' : 'listings'} in History · listed history, not counted</span>
+                </span>
+                <ChevronRight size={18} aria-hidden="true" style={{ color: 'var(--sl-text-3)', flexShrink: 0 }} />
+              </Link>
+            )}
+            {spotifyRow === 'show' && (
+              <div style={{ ...rowBase, padding: 0 }}>
+                <Link href="/app/settings#song-catalog" style={{ ...rowLabel, display: 'block', padding: '12px 0', color: 'inherit', textDecoration: 'none' }}>
+                  <span style={{ color: 'var(--sl-text)', fontWeight: 600 }}>Add your released songs</span>
+                  <span style={rowSmall}>Optional · from Spotify · listed for quick add during shows</span>
+                </Link>
+                <button onClick={dismissSpotifyRow} aria-label="Dismiss: add your released songs"
+                  style={{ width: 44, height: 44, flexShrink: 0, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', background: 'none', border: 'none', borderRadius: 22, color: 'var(--sl-text-3)', cursor: 'pointer', fontSize: 16, fontFamily: SANS }}>
+                  ✕
+                </button>
+              </div>
+            )}
+          </div>
+        )}
       </div>
     )
   } else {
