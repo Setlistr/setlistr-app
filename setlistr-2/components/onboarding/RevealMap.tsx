@@ -25,7 +25,6 @@ export function RevealMap({ places, countries, loaded }: { places: RevealPlace[]
   const drawn = !!view && img !== 'failed'
 
   const cities = places.length
-  const summary = `${cities} ${cities === 1 ? 'city' : 'cities'} · ${countries} ${countries === 1 ? 'country' : 'countries'}`
   const names = places.slice(0, 4).map(p => p.name)
   const inType = names.length <= 1 ? names.join('') : places.length <= 4
     ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`
@@ -36,7 +35,7 @@ export function RevealMap({ places, countries, loaded }: { places: RevealPlace[]
       {drawn ? (
         <div style={{ position: 'relative', aspectRatio: `${SPEC.w} / ${SPEC.h}`, background: '#0a0908' /* map imagery: dark in both appearances */ }}>
           {img !== 'ready' && <Skeleton h="100%" r={0} onDark style={{ position: 'absolute', inset: 0 }} />}
-          <img src={staticMapUrl(view!, token)} alt={`Map of the ${cities} ${cities === 1 ? 'city' : 'cities'} of the listed shows loaded from setlist.fm`}
+          <img src={staticMapUrl(view!, token)} alt={`Map of the ${cities} ${cities === 1 ? 'city' : 'cities'} in ${countries} ${countries === 1 ? 'country' : 'countries'} of the listed shows loaded from setlist.fm`}
             onLoad={() => setImg('ready')} onError={() => setImg('failed')}
             style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', display: 'block', opacity: img === 'ready' ? 1 : 0 }} />
           {img === 'ready' && view!.dots.map((d, i) => (
@@ -49,7 +48,8 @@ export function RevealMap({ places, countries, loaded }: { places: RevealPlace[]
         </div>
       )}
       <figcaption style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: '2px 12px', padding: '10px 16px 12px', fontSize: 13.5, color: '#d9cfb7' /* map imagery: fixed */ }}>
-        <span><b style={{ color: '#f3eee4', fontWeight: 700 } /* map imagery: fixed */}>{summary}</b> · from the {loaded} {loaded === 1 ? 'show' : 'shows'} loaded</span>
+        {/* The city and country counts lead above the card; this says what they're counted from. */}
+        <span>From the {loaded} listed {loaded === 1 ? 'show' : 'shows'} loaded</span>
         {drawn && mapped.length < cities && <span>{mapped.length} of {cities} mapped</span>}
       </figcaption>
     </figure>

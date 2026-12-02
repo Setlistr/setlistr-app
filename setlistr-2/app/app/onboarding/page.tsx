@@ -41,6 +41,10 @@ type CareerData = {
   disambiguation: string | null
   artistUrl: string | null
   candidates: HistoryCandidate[]
+  // The other artists the name's search returned, for "Choose another artist".
+  others: HistoryCandidate[]
+  // The setlist.fm artist whose listings are shown.
+  mbid: string | null
   // partial: a page that should have held shows didn't load.
   // complete: every listed show was loaded. Only then is anything called
   // the "first" or "latest" listed (setlist.fm doesn't document its order).
@@ -52,7 +56,7 @@ type CareerData = {
 
 const EMPTY_CAREER: CareerData = {
   state: 'loading', totalShows: 0, shows: [], places: [], countries: 0, artistName: '', matchedName: '',
-  disambiguation: null, artistUrl: null, candidates: [], partial: false, complete: false, mostListed: null, firstListed: null,
+  disambiguation: null, artistUrl: null, candidates: [], others: [], mbid: null, partial: false, complete: false, mostListed: null, firstListed: null,
 }
 
 // YYYY-MM-DD (a listed calendar day) as "Oct 10, 2026", with no time zone shift.
@@ -74,6 +78,14 @@ const titleStyle: React.CSSProperties = { fontSize: 28, fontWeight: 800, letterS
 const bodyStyle: React.CSSProperties = { fontSize: 15, color: C.secondary, lineHeight: 1.5, margin: '8px 0 0' }
 const noteStyle: React.CSSProperties = { fontSize: 14, color: C.muted, lineHeight: 1.45, margin: '4px 0 0' }
 const linkStyle: React.CSSProperties = { color: 'var(--sl-gold-text)', fontWeight: 700, textDecoration: 'none' }
+// The artist's name leads the reveal; where they played comes right after it.
+const nameStyle: React.CSSProperties = { fontSize: 34, fontWeight: 800, letterSpacing: '-0.02em', lineHeight: 1.1, color: C.text, margin: 0, textWrap: 'balance', overflowWrap: 'anywhere' } as React.CSSProperties
+const leadStyle: React.CSSProperties = { fontSize: 20, fontWeight: 700, letterSpacing: '-0.01em', color: C.text, margin: 0, lineHeight: 1.3 }
+// Action buttons in capitals, as onboarding's first step already is.
+const CAPS: React.CSSProperties = { textTransform: 'uppercase', letterSpacing: '0.06em' }
+const capsPrimary: React.CSSProperties = { ...primaryBtn, ...CAPS, fontSize: 15 }
+const capsSecondary: React.CSSProperties = { ...secondaryBtn, ...CAPS, fontSize: 14 }
+const capsText: React.CSSProperties = { ...textAction, ...CAPS, fontSize: 13.5 }
 
 export default function OnboardingPage() {
   const router = useRouter()
@@ -109,6 +121,8 @@ export default function OnboardingPage() {
   // never exceed FLOW_BUDGET.
   const budgetRef = useRef(FLOW_BUDGET)
   const lastLookupRef = useRef<{ name: string; mbid: string | null }>({ name: '', mbid: null })
+  // The chooser's candidates (with any previews), kept for "Choose another artist".
+  const pickListRef = useRef<HistoryCandidate[]>([])
 
   useEffect(() => {
     const supabase = createClient()
@@ -187,6 +201,7 @@ export default function OnboardingPage() {
     if (lookup === 'failed') state = 'failed'
     else if (lookup === 'ambiguous' && candidates.length > 0) state = 'choose'
     else if (lookup === 'found' && shows.length > 0) state = 'found'
+    if (state === 'choose') pickListRef.current = candidates
 
     setCareer({
       state,
@@ -199,6 +214,8 @@ export default function OnboardingPage() {
       disambiguation: data?.disambiguation || null,
       artistUrl: data?.artistUrl || null,
       candidates,
+      others: Array.isArray(data?.others) ? data.others : [],
+      mbid: data?.mbid || null,
       partial: data?.partial === true,
       complete: data?.complete === true,
       mostListed: data?.mostListed || null,
@@ -238,8 +255,22 @@ export default function OnboardingPage() {
     }
   }
 
-  // Onboarding ends on Home, whatever was found or added.
-  function finish() { router.push('/app/dashboard') }
+  // Back to the artists this name matched, without the one shown: the
+  // chooser's own list (with any previews), else the search's other artists.
+  function chooseAnother() {
+    const list = (pickListRef.current.length ? pickListRef.current : career.others).filter(c => c.mbid !== career.mbid)
+    setHistorySaveError('')
+    setCareer(prev => ({ ...prev, state: 'choose', candidates: list }))
+  }
+
+  // Onboarding ends on Home, whatever was found or added. The app frame
+  // (navigation, capture) is drawn by the server layout from the profile it
+  // loaded before onboarding saved the artist name, so it is refreshed: the
+  // existing layout and its checks then see the saved artist workspace.
+  function finish() {
+    router.push('/app/dashboard')
+    router.refresh()
+  }
 
   async function handleStep1() {
     if (!fullName.trim() || !artistName.trim() || saving) return
@@ -419,6 +450,8 @@ export default function OnboardingPage() {
         {step === 2 && (() => {
           const n = career.shows.length
           const canRetry = budgetRef.current >= 2
+          // Another artist can be chosen while the flow's budget can still do a lookup.
+          const canChooseAnother = budgetRef.current >= 2 && (pickListRef.current.length ? pickListRef.current : career.others).some(c => c.mbid !== career.mbid)
           // What these numbers describe: the listed shows loaded, against
           // setlist.fm's own listing count. Never a whole career, and never
           // "most recent" or "earlier": setlist.fm doesn't document its order.
@@ -485,22 +518,30 @@ export default function OnboardingPage() {
               </div>
             )}
 
-            {/* Listed shows loaded */}
+            {/* Listed shows loaded: the artist first, then where they played,
+                with the map right below. Source, scope and consent follow,
+                clear but secondary. */}
             {career.state === 'found' && (
-              <section aria-labelledby="rv-title" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+              <section aria-labelledby="rv-title" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
                 <header>
-                  <p style={overlineStyle}>Listed on setlist.fm</p>
-                  <h1 id="rv-title" style={titleStyle}>{plural(n, 'listed show', 'listed shows')}</h1>
-                  <p style={bodyStyle}>
-                    As <b style={{ color: C.text, fontWeight: 700 }}>{career.matchedName || career.artistName}</b>{career.disambiguation ? `, ${career.disambiguation}` : ''}
-                    {career.artistUrl && <> · <a href={career.artistUrl} target="_blank" rel="noopener noreferrer" style={linkStyle}>setlist.fm page ↗</a></>}
-                  </p>
-                  <p style={noteStyle}>{scopeLine}</p>
+                  <p style={{ ...overlineStyle, color: C.muted }}>Found on setlist.fm</p>
+                  <h1 id="rv-title" style={nameStyle}>{career.matchedName || career.artistName}</h1>
+                  {career.disambiguation && <p style={{ fontSize: 15, color: C.secondary, margin: '4px 0 0', lineHeight: 1.4 }}>{career.disambiguation}</p>}
                 </header>
 
-                <RevealMap places={career.places} countries={career.countries} loaded={n} />
+                <p style={leadStyle}>
+                  {career.places.length > 0
+                    ? `${plural(career.places.length, 'city', 'cities')} · ${plural(career.countries, 'country', 'countries')}`
+                    : plural(n, 'listed show', 'listed shows')}
+                </p>
+                {career.places.length > 0 && <RevealMap places={career.places} countries={career.countries} loaded={n} />}
 
                 {insight}
+
+                <p style={{ ...noteStyle, margin: 0 }}>
+                  {scopeLine}
+                  {career.artistUrl && <> <a href={career.artistUrl} target="_blank" rel="noopener noreferrer" style={{ ...linkStyle, fontWeight: 600 }}>setlist.fm page ↗</a></>}
+                </p>
 
                 {/* The shows themselves, collapsed: each with its own setlist.fm link. */}
                 <details className="sb-more" style={{ borderTop: '1px solid var(--sl-line)', borderBottom: '1px solid var(--sl-line)' }}>
@@ -530,26 +571,24 @@ export default function OnboardingPage() {
                 {historyResult ? (
                   <>
                     {resultLine}
-                    <button onClick={finish} style={primaryBtn}>Continue to Home <ArrowRight size={16} strokeWidth={2.5} aria-hidden="true" /></button>
+                    <button onClick={finish} className="sb-btn" style={capsPrimary}>Continue to Home <ArrowRight size={16} strokeWidth={2.5} aria-hidden="true" /></button>
                   </>
                 ) : (
-                  <>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginTop: 4 }}>
                     {/* Nothing is added without this explicit approval: it keeps
                         another artist's shows, or shows the person didn't play,
                         out of their History. */}
-                    <p style={{ fontSize: 14, color: C.secondary, margin: 0, lineHeight: 1.5 }}>
-                      <b style={{ color: C.text, fontWeight: 600 }}>Nothing is added until you say so.</b> Added shows stay labelled “Listed on setlist.fm” in History, and aren’t counted on your record, claim sheets or Proof.
-                    </p>
+                    <p style={{ fontSize: 15, fontWeight: 600, color: C.text, margin: 0 }}>{n === 1 ? 'Add this listed show to your History?' : `Add these ${n} listed shows to your History?`}</p>
+                    <p style={{ fontSize: 14, color: C.secondary, margin: 0, lineHeight: 1.5 }}>They stay labelled “Listed on setlist.fm” and aren’t counted on your record, claim sheets or Proof. Nothing is added until you choose.</p>
                     {historySaveError && <p role="alert" style={{ fontSize: 14, color: C.red, margin: 0 }}>{historySaveError}</p>}
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                      <button onClick={addHistory} disabled={historySaving} className="sb-btn" style={{ ...primaryBtn, opacity: historySaving ? 0.7 : 1, cursor: historySaving ? 'not-allowed' : 'pointer' }}>
-                        {historySaving ? 'Adding…' : n === 1 ? 'That’s me — add this show to History' : `That’s me — add these ${n} to History`}
-                      </button>
-                      <button onClick={finish} disabled={historySaving} style={{ ...textAction, alignSelf: 'center' }}>
-                        Not me — continue without these
-                      </button>
-                    </div>
-                  </>
+                    <button onClick={addHistory} disabled={historySaving} className="sb-btn" style={{ ...capsPrimary, opacity: historySaving ? 0.7 : 1, cursor: historySaving ? 'not-allowed' : 'pointer' }}>
+                      {historySaving ? 'Adding…' : 'Add to my history'}
+                    </button>
+                    {canChooseAnother && (
+                      <button onClick={chooseAnother} disabled={historySaving} className="sb-btn" style={capsSecondary}>Choose another artist</button>
+                    )}
+                    <button onClick={finish} disabled={historySaving} className="sb-btn" style={{ ...capsText, alignSelf: 'center' }}>Continue without importing</button>
+                  </div>
                 )}
               </section>
             )}
@@ -559,7 +598,7 @@ export default function OnboardingPage() {
                 is still a choice. */}
             {career.state === 'choose' && (
               <section aria-labelledby="rv-choose">
-                <p style={overlineStyle}>Your past shows</p>
+                <p style={{ ...overlineStyle, color: C.muted }}>Found on setlist.fm</p>
                 <h1 id="rv-choose" style={titleStyle}>Which one is you?</h1>
                 <p style={bodyStyle}>setlist.fm lists more than one artist for “{career.artistName}”. Choosing keeps another artist’s shows out of your History.</p>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 16 }}>
@@ -568,7 +607,7 @@ export default function OnboardingPage() {
                     const previewLine = p && (p.listed === 0 ? 'No listed shows'
                       : `${plural(p.listed, 'listed show', 'listed shows')}${p.years ? `, ${p.years[0] === p.years[1] ? p.years[0] : `${p.years[0]}–${p.years[1]}`}` : ''}${p.places.length ? ` · including shows in ${p.places.join(' and ')}` : ''}`)
                     return (
-                      <button key={c.mbid} onClick={() => loadCareerHistory(career.artistName, c.mbid)} className="sb-btn"
+                      <button key={c.mbid} onClick={() => loadCareerHistory(career.artistName, c.mbid)} className="sb-btn sb-cand"
                         style={{ width: '100%', minHeight: 56, textAlign: 'left', padding: '12px 14px', background: 'var(--sl-raised, var(--sl-surface))', border: `1px solid ${C.border}`, borderRadius: 14, cursor: 'pointer', fontFamily: 'inherit' }}>
                         <span style={{ display: 'block', fontSize: 16, fontWeight: 700, color: C.text }}>{c.name}</span>
                         {c.disambiguation && <span style={{ display: 'block', fontSize: 14, color: C.secondary, marginTop: 2 }}>{c.disambiguation}</span>}
@@ -577,7 +616,9 @@ export default function OnboardingPage() {
                     )
                   })}
                 </div>
-                <button onClick={finish} style={{ ...textAction, marginTop: 8 }}>None of these — continue</button>
+                <div style={{ display: 'flex', justifyContent: 'center', marginTop: 12 }}>
+                  <button onClick={finish} className="sb-btn" style={capsText}>Continue without importing</button>
+                </div>
               </section>
             )}
 
@@ -588,20 +629,19 @@ export default function OnboardingPage() {
                 <h1 id="rv-failed" style={titleStyle}>We couldn’t check setlist.fm just now.</h1>
                 <p style={bodyStyle}>This doesn’t mean nothing is listed. {canRetry ? 'You can try again, or continue to Home.' : 'Continue to Home; you can still capture and upload shows.'}</p>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginTop: 20 }}>
-                  <button onClick={finish} style={primaryBtn}>Continue to Home <ArrowRight size={16} strokeWidth={2.5} aria-hidden="true" /></button>
-                  {canRetry && <button onClick={() => loadCareerHistory(lastLookupRef.current.name || artistName.trim(), lastLookupRef.current.mbid)} style={secondaryBtn}>Try again</button>}
+                  <button onClick={finish} className="sb-btn" style={capsPrimary}>Continue to Home <ArrowRight size={16} strokeWidth={2.5} aria-hidden="true" /></button>
+                  {canRetry && <button onClick={() => loadCareerHistory(lastLookupRef.current.name || artistName.trim(), lastLookupRef.current.mbid)} className="sb-btn" style={capsSecondary}>Try again</button>}
                 </div>
               </section>
             )}
 
-            {/* Nothing listed under this name */}
+            {/* Nothing listed under this name: encouragement first, then why. */}
             {career.state === 'empty' && (
               <section aria-labelledby="rv-empty">
-                <p style={{ ...overlineStyle, color: C.muted }}>Your past shows</p>
-                <h1 id="rv-empty" style={titleStyle}>Nothing listed on setlist.fm for “{career.matchedName || career.artistName}”.</h1>
-                <p style={bodyStyle}>That only means it isn’t listed there. Your Setlistr record counts the shows you capture here, from your next set on.</p>
+                <h1 id="rv-empty" style={titleStyle}>Your live record grows with every show you capture.</h1>
+                <p style={bodyStyle}>setlist.fm doesn’t list any shows for “{career.matchedName || career.artistName}” yet. That only means nobody has added them there.</p>
                 <div style={{ marginTop: 20 }}>
-                  <button onClick={finish} style={primaryBtn}>Continue to Home <ArrowRight size={16} strokeWidth={2.5} aria-hidden="true" /></button>
+                  <button onClick={finish} className="sb-btn" style={capsPrimary}>Continue to Home <ArrowRight size={16} strokeWidth={2.5} aria-hidden="true" /></button>
                 </div>
               </section>
             )}

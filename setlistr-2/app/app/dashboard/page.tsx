@@ -798,13 +798,13 @@ export default function DashboardPage() {
         <h1 style={{ fontSize: 26, fontWeight: 800, letterSpacing: '-0.02em', lineHeight: 1.15, color: 'var(--sl-text)', margin: '0 0 8px', textWrap: 'balance', overflowWrap: 'anywhere' } as React.CSSProperties}>
           {welcomeName ? `Welcome, ${welcomeName}.` : 'Welcome to Setlistr.'}
         </h1>
-        {/* Never "starting over": shows played before Setlistr stay the
-           artist's history; the record counts the shows captured here. */}
+        {/* Never "starting over": listed history, when added, is already
+           here; the record grows with each show captured. */}
         <p style={{ ...captionStyle, margin: 0 }}>
           <b style={{ color: 'var(--sl-text)', fontWeight: 600 }}>
-            {actingAs
-              ? `${possessive(actingAs.artist_name)} Setlistr record counts the shows captured here, from the next set on.`
-              : 'Your Setlistr record counts the shows you capture here, from your next set on.'}
+            {listedCount > 0
+              ? (actingAs ? `${possessive(actingAs.artist_name)} history is here. Capture what comes next.` : 'Your history is here. Capture what comes next.')
+              : (actingAs ? `Capture the next show. Build ${possessive(actingAs.artist_name)} live record.` : 'Capture your next show. Build your live record.')}
           </b>
           {canCapture && <> {scheduledBand ? 'Tap tonight’s booking, or the gold button, when the set starts.' : 'Tap the gold button when the set starts.'} Played already? You can <Link href="/app/upload/new" style={{ color: 'var(--sl-gold-text)', fontWeight: 600 }}>upload a recording</Link>.</>}
         </p>
@@ -900,14 +900,18 @@ export default function DashboardPage() {
   // there is none, that item is left out (the same "next" rule as Schedule).
   const featuredIds = scheduledBand ? tonight.items.map(i => i.show.id) : []
   const comingUpRedundant = featuredIds.length > 0 && !pickNextScheduled(tonight.shows.filter(s => !featuredIds.includes(s.id))).next
+  // Before the first recorded show, scheduling is never the next step: with
+  // no booking, "Coming up" (and its "Nothing scheduled" prompt) is left out.
+  // Bookings, when there are any, show as always.
+  const quietSchedule = welcoming && !pickNextScheduled(tonight.shows.filter(s => !featuredIds.includes(s.id))).next
 
   const more = !showLoading && !loadFailed && (
     <>
       {/* ── Coming up: the next scheduled show, plus external listings ── */}
-      {userId && (!comingUpRedundant || upcomingShows.length > 0) && (
+      {userId && ((!comingUpRedundant && !quietSchedule) || upcomingShows.length > 0) && (
         <>
           <h2 style={sectionHeading}>Coming up</h2>
-          {!comingUpRedundant && (
+          {!comingUpRedundant && !quietSchedule && (
             <div style={{ marginTop: 8 }}>
               <NextShowSummary artistId={actingAs?.artist_id || userId} skipIds={featuredIds} />
             </div>
