@@ -638,8 +638,9 @@ export default function OnboardingPage() {
             {/* Nothing listed under this name: encouragement first, then why. */}
             {career.state === 'empty' && (
               <section aria-labelledby="rv-empty">
-                <h1 id="rv-empty" style={titleStyle}>Your live record grows with every show you capture.</h1>
-                <p style={bodyStyle}>setlist.fm doesn’t list any shows for “{career.matchedName || career.artistName}” yet. That only means nobody has added them there.</p>
+                <h1 id="rv-empty" style={titleStyle}>Capture your next show. Build your live record.</h1>
+                {/* The name the artist entered. Why nothing was found isn't known, so no reason is given. */}
+                <p style={bodyStyle}>We didn’t find listings for ‘{career.artistName}’ on setlist.fm. You can still capture your next show.</p>
                 <div style={{ marginTop: 20 }}>
                   <button onClick={finish} className="sb-btn" style={capsPrimary}>Continue to Home <ArrowRight size={16} strokeWidth={2.5} aria-hidden="true" /></button>
                 </div>
