@@ -240,6 +240,13 @@ export default function SettingsPage() {
     if (window.location.hash === '#team-access') router.replace('/app/team')
   }, [router])
 
+  // Home's optional "Add your released songs" row links to #song-catalog;
+  // once the page has loaded (and its sections have their height), bring
+  // that section into view.
+  useEffect(() => {
+    if (loadedViewerId && window.location.hash === '#song-catalog') document.getElementById('song-catalog')?.scrollIntoView({ block: 'start' })
+  }, [loadedViewerId])
+
   // Shared write path for every profile-row save on this page (Profile,
   // PRO, Bandsintown, Career, Avatar). Sends only the fields the caller
   // has already diffed as changed, bound to loadedViewerId and
@@ -833,7 +840,7 @@ export default function SettingsPage() {
         </div>
 
         {/* ── Song Catalog — Spotify Import ── */}
-        <div style={{ background: CARD.background, border: `1px solid ${C.border}`, borderRadius: 16, padding: '20px', display: 'flex', flexDirection: 'column', gap: 16, boxShadow: CARD.boxShadow }}>
+        <div id="song-catalog" style={{ scrollMarginTop: 16, background: CARD.background, border: `1px solid ${C.border}`, borderRadius: 16, padding: '20px', display: 'flex', flexDirection: 'column', gap: 16, boxShadow: CARD.boxShadow }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <svg width="15" height="15" viewBox="0 0 24 24" fill={C.gold}>
