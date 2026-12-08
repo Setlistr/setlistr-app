@@ -1,6 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createHash } from 'crypto'
 import { createServerSupabaseClient } from '@/lib/supabase/server'
+import {
+  PER_CALL_MAX, callBudget, previewSlots, previewsNeeded, previewOf, placesOf, countryCount,
+  mostListedSong, listedEnds, listedDay, setlistUrl, artistPageUrl, type CandidatePreview,
+} from '@/lib/setlistfm-lookup'
 
 const BASE = 'https://api.setlist.fm/rest/1.0'
 const HEADERS = {
@@ -13,10 +17,17 @@ const HEADERS = {
 //               person chose from this name's candidates) with listed shows
 //   none      — no artist, or the identified artist has no listed shows
 //   ambiguous — more than one exact match, or only non-exact matches: the
-//               person must choose; nothing is fetched for any candidate
+//               person must choose. Short previews are read only when the
+//               candidates can't be told apart by their descriptions, and
+//               only within the request budget; a preview that fails is
+//               left out and never blocks the choice.
 //   failed    — setlist.fm could not be reached or answered with an error
 // Never picks a search result on the person's behalf.
-const EMPTY = { shows: [], cities: [], totalShows: 0 }
+//
+// Request budget (lib/setlistfm-lookup.ts): the caller passes what is left of
+// the flow's FLOW_BUDGET as `budget`; this call spends at most that, and at
+// most PER_CALL_MAX, and reports what it spent as `requests`.
+const EMPTY = { shows: [], cities: [], places: [], totalShows: 0 }
 
 export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url)
@@ -24,17 +35,26 @@ export async function GET(req: NextRequest) {
   const chosenMbid = searchParams.get('mbid')?.trim() || null
   if (!artist) return NextResponse.json({ error: 'artist required' }, { status: 400 })
 
+  const budget = callBudget(searchParams.get('budget'))
+  const allowed = Math.min(budget, PER_CALL_MAX)
+  let requests = 0
+  // Every setlist.fm request goes through here; past the allowance none is made.
+  const sfm = (url: string, init: RequestInit & { next?: { revalidate: number } } = {}) => {
+    if (requests >= allowed) return Promise.reject(new Error('request budget spent'))
+    requests++
+    return fetch(url, { headers: HEADERS, next: { revalidate: 3600 }, ...init })
+  }
+  // A search and at least one page are needed to read anything.
+  if (allowed < 2) return NextResponse.json({ ...EMPTY, status: 'failed', reason: 'budget', requests })
+
   try {
-    const searchRes = await fetch(
-      `${BASE}/search/artists?artistName=${encodeURIComponent(artist)}&sort=relevance`,
-      { headers: HEADERS, next: { revalidate: 3600 } }
-    )
+    const searchRes = await sfm(`${BASE}/search/artists?artistName=${encodeURIComponent(artist)}&sort=relevance`)
     // setlist.fm answers 404 when a search has no results.
-    if (searchRes.status === 404) return NextResponse.json({ ...EMPTY, status: 'none' })
-    if (!searchRes.ok) return NextResponse.json({ ...EMPTY, status: 'failed' })
+    if (searchRes.status === 404) return NextResponse.json({ ...EMPTY, status: 'none', requests })
+    if (!searchRes.ok) return NextResponse.json({ ...EMPTY, status: 'failed', requests })
     const searchData = await searchRes.json()
     const artists: any[] = (searchData?.artist || []).filter((a: any) => a?.mbid)
-    if (!artists.length) return NextResponse.json({ ...EMPTY, status: 'none' })
+    if (!artists.length) return NextResponse.json({ ...EMPTY, status: 'none', requests })
 
     let match: any = null
     if (chosenMbid) {
@@ -46,28 +66,47 @@ export async function GET(req: NextRequest) {
       const exact = artists.filter((a: any) => String(a.name || '').trim().toLowerCase() === wanted)
       if (exact.length === 1) match = exact[0]
       else {
-        const candidates = (exact.length > 1 ? exact : artists).slice(0, 5).map((a: any) => ({
+        const candidates: any[] = (exact.length > 1 ? exact : artists).slice(0, 5).map((a: any) => ({
           mbid: a.mbid,
           name: a.name,
           disambiguation: a.disambiguation || null,
+          preview: null as CandidatePreview | null,
         }))
-        return NextResponse.json({ ...EMPTY, status: 'ambiguous', candidates })
+        // Previews: only when needed, only within what a later choice won't
+        // need, each with its own short timeout. Any failure leaves that
+        // candidate without a preview; the chooser is returned regardless.
+        const slots = previewsNeeded(candidates) ? Math.min(previewSlots(budget), candidates.length) : 0
+        const previews = await Promise.allSettled(candidates.slice(0, slots).map(c =>
+          sfm(`${BASE}/artist/${c.mbid}/setlists?p=1`, { signal: AbortSignal.timeout(4000) })
+            .then(async r => r.status === 404 ? previewOf({ total: 0, setlist: [] }) : r.ok ? previewOf(await r.json()) : null)
+        ))
+        previews.forEach((p, i) => { if (p.status === 'fulfilled' && p.value) candidates[i].preview = p.value })
+        return NextResponse.json({ ...EMPTY, status: 'ambiguous', candidates, requests })
       }
     }
 
     const mbid = match.mbid
-    const pages = await Promise.allSettled([1, 2, 3].map(p =>
-      fetch(`${BASE}/artist/${mbid}/setlists?p=${p}`, { headers: HEADERS, next: { revalidate: 3600 } })
+    const disambiguation = match.disambiguation || null
+    // The other artists this name's search returned (no extra request), so
+    // the person can choose another artist instead of the one shown.
+    const others = artists.filter((a: any) => a.mbid !== mbid).slice(0, 5).map((a: any) => ({
+      mbid: a.mbid, name: a.name, disambiguation: a.disambiguation || null, preview: null,
+    }))
+    const artistUrl = artistPageUrl(match.url)
+    // Up to three pages of 20, as the budget allows (the search took one).
+    const pageCount = Math.min(3, allowed - requests)
+    const pages = await Promise.allSettled(Array.from({ length: pageCount }, (_, i) => i + 1).map(p =>
+      sfm(`${BASE}/artist/${mbid}/setlists?p=${p}`)
     ))
 
     // The first page decides the outcome: a 404 means no listed shows; any
     // other failure means the history could not be read, not that it's empty.
     const first = pages[0]
     if (first.status === 'fulfilled' && first.value.status === 404) {
-      return NextResponse.json({ ...EMPTY, status: 'none', artistName: match.name, mbid })
+      return NextResponse.json({ ...EMPTY, status: 'none', artistName: match.name, mbid, requests })
     }
     if (first.status !== 'fulfilled' || !first.value.ok) {
-      return NextResponse.json({ ...EMPTY, status: 'failed' })
+      return NextResponse.json({ ...EMPTY, status: 'failed', requests })
     }
 
     const allSetlists: any[] = []
@@ -77,7 +116,7 @@ export async function GET(req: NextRequest) {
     for (let i = 0; i < pages.length; i++) {
       const result = pages[i]
       const data = result.status === 'fulfilled' && result.value.ok ? await result.value.json().catch(() => null) : null
-      if (i === 0 && !data) return NextResponse.json({ ...EMPTY, status: 'failed' })
+      if (i === 0 && !data) return NextResponse.json({ ...EMPTY, status: 'failed', requests })
       if (i === 0) { totalShows = Number(data?.total) || 0; perPage = Number(data?.itemsPerPage) || perPage }
       // A later page answering 404 is past the end; anything else that
       // didn't load is a gap in what was read.
@@ -92,15 +131,20 @@ export async function GET(req: NextRequest) {
     // shows read (retrievedShows); totalShows is setlist.fm's own listing count.
     const partial = pageFailed.some((f, i) => f && totalShows > i * perPage)
     const complete = !partial && allSetlists.length >= totalShows
-    if (!allSetlists.length) return NextResponse.json({ ...EMPTY, status: 'none', artistName: match.name, mbid })
+    if (!allSetlists.length) return NextResponse.json({ ...EMPTY, status: 'none', artistName: match.name, mbid, requests })
 
     const cities = Array.from(new Set(
       allSetlists.map((s: any) => s.venue?.city?.name).filter(Boolean)
     )) as string[]
+    // The map's places, with setlist.fm's city coordinates. Coordinates stay
+    // here: shows below carry none, so an approved import can't store them.
+    const places = placesOf(allSetlists)
 
     const shows = allSetlists.map((s: any) => ({
       // setlist.fm's own id for this listing: the import's identity for it.
       id: typeof s.id === 'string' ? s.id : null,
+      // setlist.fm's attribution link for this listing.
+      url: setlistUrl(s.url),
       date: s.eventDate,
       venue: s.venue?.name || '',
       city: s.venue?.city?.name || '',
@@ -124,13 +168,16 @@ export async function GET(req: NextRequest) {
     }, new Date().getFullYear())
 
     const earliestYear = complete ? earliestRead : null
+    const { mostListed, setlistsWithSongs } = mostListedSong(allSetlists)
+    const { first: firstListed, latest: latestListed } = listedEnds(allSetlists, complete)
     return NextResponse.json({
-      status: 'found', artistName: match.name, totalShows, retrievedShows: shows.length,
-      partial, complete, shows, cities, mbid, earliestYear,
+      status: 'found', artistName: match.name, disambiguation, artistUrl, others, totalShows, retrievedShows: shows.length,
+      partial, complete, shows, cities, places, countries: countryCount(places), mbid, earliestYear,
+      mostListed, setlistsWithSongs, firstListed, latestListed, requests,
     })
   } catch (err) {
     console.error('Setlist.fm error:', err)
-    return NextResponse.json({ ...EMPTY, status: 'failed' })
+    return NextResponse.json({ ...EMPTY, status: 'failed', requests })
   }
 }
 
@@ -201,7 +248,11 @@ export async function POST(req: NextRequest) {
     // insert meets the primary key and is skipped (ON CONFLICT DO NOTHING).
     // The account's creation time, which isn't public, keeps it unguessable.
     // The setlist.fm id is also kept in the notes, so later imports and
-    // History can recognise the listing.
+    // History can recognise the listing, after the listing's setlist.fm link
+    // (its attribution) when it has one. The id stays last: earlier imports
+    // and History read it from the end of the notes.
+    // Only the fields below are written: nothing else a request sends (such
+    // as coordinates) can reach a show's location or verification columns.
     const toInsert = fresh.map(({ s, day, venue, sid, key }) => ({
       id: listingId(user.id, String(user.created_at || ''), key),
       user_id: user.id,
@@ -214,7 +265,7 @@ export async function POST(req: NextRequest) {
       set_duration_minutes: null,
       status: 'complete',
       data_source: 'setlistfm_imported',
-      notes: `Imported from Setlist.fm · ${Number(s.songCount) || 0} songs${sid ? ` · setlist.fm listing ${sid}` : ''}`,
+      notes: `Imported from Setlist.fm · ${Number(s.songCount) || 0} songs${setlistUrl(s.url) ? ` · ${setlistUrl(s.url)}` : ''}${sid ? ` · setlist.fm listing ${sid}` : ''}`,
     }))
 
     if (toInsert.length) {
@@ -272,13 +323,4 @@ function sourceId(v: unknown): string | null {
 function listingSourceIdFromNotes(notes: unknown): string | null {
   const m = /· setlist\.fm listing ([A-Za-z0-9]{1,40})$/.exec(String(notes || ''))
   return m ? m[1] : null
-}
-// setlist.fm's DD-MM-YYYY as YYYY-MM-DD, only for a real calendar day.
-function listedDay(v: unknown): string | null {
-  const m = /^(\d{2})-(\d{2})-(\d{4})$/.exec(String(v || ''))
-  if (!m) return null
-  const [d, mo, y] = [Number(m[1]), Number(m[2]), Number(m[3])]
-  const t = new Date(Date.UTC(y, mo - 1, d))
-  if (y < 1900 || t.getUTCFullYear() !== y || t.getUTCMonth() !== mo - 1 || t.getUTCDate() !== d) return null
-  return `${m[3]}-${m[2]}-${m[1]}`
 }
