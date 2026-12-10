@@ -20,7 +20,7 @@
 // Run via:
 //   npx ts-node --transpile-only -P scripts/tsconfig.json scripts/test-filing-status.ts
 
-import { computeFilingStatus, filingActionPath, type FilingPerformanceFields, type FilingProfileFields } from '../lib/filing-status'
+import { computeFilingStatus, filingActionPath, showReadiness, readinessHref, type FilingPerformanceFields, type FilingProfileFields } from '../lib/filing-status'
 import { PRO_RULES, type ProCode } from '../lib/pro-rules'
 
 let pass = 0
@@ -195,6 +195,39 @@ const COMPLETE_OWNER_PROFILE: FilingProfileFields = {
 
   const exportedReady = filingActionPath('perf-5', 'exported', 3)
   check('14e. exported stage with songs: routes to submit', exportedReady.href === '/app/submit/perf-5', JSON.stringify(exportedReady))
+}
+
+// ── 15. showReadiness — one rule for Home and History: a saved show is
+//    never "Needs review" because a filing detail is missing. ────────────
+{
+  const noPro: FilingProfileFields = { pro_affiliation: null, legal_name: null, ipi_number: null }
+  const full: FilingProfileFields = { pro_affiliation: 'BMI', legal_name: 'Jane', ipi_number: '1' }
+  const r = (perf: FilingPerformanceFields, songs: number, prof: FilingProfileFields | null, delegate = false) =>
+    showReadiness(perf, prof ? computeFilingStatus(perf, songs, prof, delegate, {}) : null, delegate)
+
+  const saved = r(BASE_PERF, 5, noPro)
+  check('15a. saved show, no PRO: Saved, never Needs review', saved.kind === 'details' && saved.label === 'Saved', JSON.stringify(saved))
+  check('15b. …its step: "Choose your PRO to prepare your claim sheet", in Settings', saved.step === 'Choose your PRO to prepare your claim sheet' && saved.shortStep === 'Choose your PRO' && readinessHref('p1', saved) === '/app/settings#pro-section')
+  const unreviewed = r({ ...BASE_PERF, status: 'review' }, 5, noPro)
+  check('15c. setlist not reviewed: Needs review (whatever else is missing), to the setlist', unreviewed.kind === 'review' && unreviewed.label === 'Needs review' && readinessHref('p1', unreviewed) === '/app/review/p1')
+  const noName = r(BASE_PERF, 5, { ...full, legal_name: '' })
+  check('15d. PRO chosen, legal name missing: Saved · Add your legal name', noName.kind === 'details' && noName.shortStep === 'Add your legal name')
+  const allInputs = { ticketPrice: '15', promoter: 'Harbour Promotions', attendance: '120', startTime: '21:00', city: 'Austin' }
+  const ready = showReadiness(BASE_PERF, computeFilingStatus(BASE_PERF, 5, full, false, allInputs))
+  check('15e. everything there: Ready to submit, to the claim sheet', ready.kind === 'ready' && ready.label === 'Ready to submit' && readinessHref('p1', ready) === '/app/submit/p1', JSON.stringify(ready))
+  const submitted = r({ ...BASE_PERF, submission_status: 'submitted' }, 5, noPro)
+  check('15f. marked submitted stays Marked submitted', submitted.kind === 'submitted' && submitted.label === 'Marked submitted')
+  const live = r({ ...BASE_PERF, status: 'live' }, 0, noPro)
+  check('15g. live is Live', live.kind === 'live')
+  const unknown = r(BASE_PERF, 5, null)
+  check('15h. filing details unread: only "Saved", no step', unknown.kind === 'saved' && unknown.label === 'Saved' && unknown.step === null)
+  const empty = r(BASE_PERF, 0, full)
+  check('15i. saved with no songs: Saved · Add the songs you played', empty.kind === 'details' && empty.shortStep === 'Add the songs you played' && readinessHref('p1', empty) === '/app/review/p1')
+  const delegate = r(BASE_PERF, 5, { pro_affiliation: null, legal_name: null, ipi_number: null }, true)
+  check('15j. a teammate is told it waits on the artist, with no Settings link', delegate.kind === 'details' && delegate.step === 'Waiting on the artist’s PRO details' && readinessHref('p1', delegate) === null)
+  const showField = r({ ...BASE_PERF, venue_capacity: null }, 5, { pro_affiliation: 'SOCAN', legal_name: 'Jane', ipi_number: '1' })
+  check('15k. a show detail missing: its step is on the claim sheet', showField.kind === 'details' && !!showField.step && showField.step.endsWith('on the claim sheet') && readinessHref('p1', showField) === '/app/submit/p1', JSON.stringify(showField))
+  check('15l. no readiness wording claims Setlistr submits', [saved, unreviewed, noName, ready, submitted, delegate, showField].every(x => !/we submit|setlistr submits|submitted for you/i.test(`${x.label} ${x.step || ''}`)))
 }
 
 console.log(`\n${pass} passed, ${fail} failed`)

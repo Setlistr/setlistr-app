@@ -240,11 +240,12 @@ export default function SettingsPage() {
     if (window.location.hash === '#team-access') router.replace('/app/team')
   }, [router])
 
-  // Home's optional "Add your released songs" row links to #song-catalog;
-  // once the page has loaded (and its sections have their height), bring
-  // that section into view.
+  // Home's optional "Add your released songs" row links to #song-catalog, and
+  // a show's "Choose your PRO" step to #pro-section; once the page has loaded
+  // (and its sections have their height), bring that section into view.
   useEffect(() => {
-    if (loadedViewerId && window.location.hash === '#song-catalog') document.getElementById('song-catalog')?.scrollIntoView({ block: 'start' })
+    const hash = window.location.hash
+    if (loadedViewerId && (hash === '#song-catalog' || hash === '#pro-section')) document.getElementById(hash.slice(1))?.scrollIntoView({ block: 'start' })
   }, [loadedViewerId])
 
   // Shared write path for every profile-row save on this page (Profile,
@@ -779,7 +780,7 @@ export default function SettingsPage() {
         </div>
 
         {/* ── PRO Information ── */}
-        <div id="pro-section" style={{ background: CARD.background, border: `1px solid ${C.border}`, borderRadius: 16, padding: '20px', display: 'flex', flexDirection: 'column', gap: 16, boxShadow: CARD.boxShadow }}>
+        <div id="pro-section" style={{ scrollMarginTop: 16, background: CARD.background, border: `1px solid ${C.border}`, borderRadius: 16, padding: '20px', display: 'flex', flexDirection: 'column', gap: 16, boxShadow: CARD.boxShadow }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <Music2 size={15} style={{ color: C.gold }} />

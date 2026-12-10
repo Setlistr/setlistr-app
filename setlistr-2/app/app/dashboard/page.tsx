@@ -21,6 +21,9 @@ import {
 import { Skeleton } from '@/components/ui/Skeleton'
 import { NextMilestoneRow } from '@/components/record/NextMilestone'
 import { PERFORMED_SONGS_FILTER } from '@/lib/performed-songs'
+import { computeFilingStatus, showReadiness, readinessHref, type FilingProfileFields, type ShowReadiness } from '@/lib/filing-status'
+import { loadFilingProfile } from '@/lib/load-filing-profile'
+import { readClaimInputs } from '@/lib/claim-inputs-storage'
 
 // Direction B ("Editorial"): one Bebas Neue number, one sentence, one ruled
 // ledger. Colours come from the --sl-* tokens in app/globals.css so this
@@ -48,22 +51,20 @@ type ManagedArtist = { artist_id: string; artist_name: string; role: string; ava
 // Deliberately no 'draft' case: capturedPerfs (this file's only source for
 // anything rendered via this function) excludes status='draft' at the
 // filter level, so a draft performance never reaches here.
-function getDisplayStatus(p: Performance): { label: string; color: string } {
+// The words come from the shared readiness rule (lib/filing-status.ts
+// showReadiness), the same one History uses: a saved show stays "Saved"
+// while a filing detail is missing.
+function getDisplayStatus(p: Performance, r: ShowReadiness): { label: string; color: string } {
   if (p.data_source === 'setlistfm_imported') return { label: 'Listed on setlist.fm', color: 'var(--sl-text-3)' }
   // Purely the artist's own self-reported action (see markSubmitted() in
   // app/app/submit/[id]/page.tsx) — Setlistr never files with a PRO or
   // verifies receipt. "Marked submitted" says that; "Submitted" alone
   // reads as a confirmed fact.
-  if (p.submission_status === 'submitted') return { label: 'Marked submitted', color: 'var(--sl-ok)' }
-  const map: Record<string, { label: string; color: string }> = {
-    live:      { label: 'Live',         color: 'var(--sl-live)' },
-    pending:   { label: 'Live',         color: 'var(--sl-live)' },
-    review:    { label: 'Needs review', color: 'var(--sl-warn)' },
-    complete:  { label: 'Saved',        color: 'var(--sl-text-3)' },
-    completed: { label: 'Saved',        color: 'var(--sl-text-3)' },
-    exported:  { label: 'Exported',     color: 'var(--sl-text-2)' },
-  }
-  return map[p.status] || { label: 'Needs review', color: 'var(--sl-warn)' }
+  if (r.kind === 'submitted') return { label: 'Marked submitted', color: 'var(--sl-ok)' }
+  if (r.kind === 'live') return { label: 'Live', color: 'var(--sl-live)' }
+  if (r.kind === 'review') return { label: 'Needs review', color: 'var(--sl-warn)' }
+  if (r.kind === 'ready') return { label: 'Ready to submit', color: 'var(--sl-gold-text)' }
+  return { label: 'Saved', color: 'var(--sl-text-3)' }
 }
 
 function minutesSince(d: string) { return Math.floor((Date.now() - new Date(d).getTime()) / 60000) }
@@ -180,6 +181,11 @@ export default function DashboardPage() {
   // workspace): shown only once this account is known to have no songs
   // imported from Spotify and hasn't dismissed the row on this device.
   const [spotifyRow, setSpotifyRow]             = useState<'unknown' | 'show' | 'hide'>('unknown')
+  // What filing readiness is worked out from (as History and the Filing
+  // Queue do): the PRO and identity details, and whether the song counts
+  // were read. null: not read, so a saved show is only said to be saved.
+  const [filingProfile, setFilingProfile]       = useState<{ profile: FilingProfileFields; isDelegate: boolean } | null>(null)
+  const [songCountsRead, setSongCountsRead]     = useState(false)
 
   // Gated on `resolved` (not just present-but-still-validating `actingAs`) so
   // this never runs before the provider has finished checking a saved value
@@ -309,7 +315,7 @@ export default function DashboardPage() {
     // exited, not the user's own account.
     const { data: { user } } = await supabase.auth.getUser()
     const targetUserId = user?.id || ''
-    const [{ data, error }, { data: profileCareer }] = await Promise.all([
+    const [{ data, error }, { data: profileCareer }, filingCtx] = await Promise.all([
       supabase
         .from('performances_visible')
         .select(`id, venue_name, artist_name, city, country, status, submission_status, started_at, ended_at, created_at, data_source, performance_date, shows ( show_type, timezone ), venues ( capacity )`)
@@ -319,9 +325,12 @@ export default function DashboardPage() {
         .from('profiles')
         .select('career_total_shows, career_start_year')
         .eq('id', targetUserId)
-        .single()
+        .single(),
+      // Optional: without it a saved show is only said to be saved.
+      loadFilingProfile(supabase, null, targetUserId).catch(() => null),
     ])
     if (gen !== loadGenRef.current) return
+    setFilingProfile(filingCtx ? { profile: filingCtx.profile, isDelegate: false } : null)
     if (profileCareer?.career_total_shows) setCareerTotalShows(profileCareer.career_total_shows)
     if (profileCareer?.career_start_year) setCareerStartYear(profileCareer.career_start_year)
     setDataFor('own')
@@ -357,6 +366,9 @@ export default function DashboardPage() {
       return
     }
     setContextLoadError(false)
+    // The same route loadFilingProfile reads for a teammate: the artist's PRO
+    // only, never their identity details.
+    setFilingProfile({ profile: { pro_affiliation: data.pro_affiliation ?? null, legal_name: null, ipi_number: null }, isDelegate: true })
     setArtistName(data.artist_name)
     if (data.bandsintown_artist_name) setLookupName(data.bandsintown_artist_name)
     if (data.career_total_shows) setCareerTotalShows(data.career_total_shows)
@@ -377,6 +389,7 @@ export default function DashboardPage() {
       show_timezone: p.shows?.timezone || null,
     }))
     setPerformances(perfs)
+    setSongCountsRead(false)
 
     // Only captured shows feed operational flows. Also excludes 'draft' —
     // an Upload Performance draft row created the instant a file is picked
@@ -426,6 +439,7 @@ export default function DashboardPage() {
       setSubmittedEstimates(submitted)
       setSongCountMap(countMap)
       setTotalSongs(Object.values(countMap).reduce((a, b) => a + b, 0))
+      setSongCountsRead(true)
     }
 
     // Song counts only feed the estimates. When they can't be read the
@@ -441,10 +455,11 @@ export default function DashboardPage() {
         .then(({ data: songData, error: songError }) => {
           if (gen !== undefined && gen !== loadGenRef.current) return
           setEstimatesUnavailable(!!songError)
+          if (songError) { buildEstimates({}); setSongCountsRead(false); return }
           const countMap: Record<string, number> = {}
           songData?.forEach((s: any) => { countMap[s.performance_id] = (countMap[s.performance_id] || 0) + 1 })
           buildEstimates(countMap)
-        }, () => { if (gen !== undefined && gen !== loadGenRef.current) return; setEstimatesUnavailable(true); buildEstimates({}) })
+        }, () => { if (gen !== undefined && gen !== loadGenRef.current) return; setEstimatesUnavailable(true); buildEstimates({}); setSongCountsRead(false) })
     }
   }
 
@@ -561,6 +576,18 @@ export default function DashboardPage() {
     ? Math.max(1, new Date().getFullYear() - new Date(careerStartDate).getFullYear())
     : 0
 
+  // A show's readiness by the shared rule. Its filing details are only
+  // judged once the PRO details and song counts were read (and the delegate
+  // route's counts weren't refused); until then a saved show is "Saved".
+  function readinessOf(p: Performance): ShowReadiness {
+    const canJudge = !!filingProfile && songCountsRead && !estimatesUnavailable
+    const filing = canJudge ? computeFilingStatus(
+      { status: p.status, submission_status: p.submission_status, started_at: p.started_at, city: p.city || null, venue_city: null, venue_capacity: p.venue_capacity || null },
+      songCountMap[p.id] || 0, filingProfile!.profile, filingProfile!.isDelegate, userId ? readClaimInputs(userId, p.id) : {},
+    ) : null
+    return showReadiness(p, filing, !!filingProfile?.isDelegate)
+  }
+
   function navigateToPerformance(p: Performance) {
     if (p.data_source === 'setlistfm_imported') return
     // Live capture only for people who can capture (canCapture, below): the
@@ -657,13 +684,22 @@ export default function DashboardPage() {
     )
   })()
 
+  // The show just played, in the shared readiness rule's words: the setlist
+  // to look over, its one filing step, or ready for the artist to submit.
+  const morningAfterReadiness = morningAfterPerf ? readinessOf(morningAfterPerf) : null
+  const morningAfterTitle = !morningAfterReadiness ? ''
+    : morningAfterReadiness.kind === 'review' ? 'Give the setlist a quick look'
+    : morningAfterReadiness.kind === 'ready' ? 'Ready to submit'
+    : morningAfterReadiness.kind === 'details' && morningAfterReadiness.step ? morningAfterReadiness.step
+    : 'Saved to your record'
+  const morningAfterHref = morningAfterPerf && morningAfterReadiness && morningAfterReadiness.kind !== 'review' ? readinessHref(morningAfterPerf.id, morningAfterReadiness) : null
   const reviewBand = morningAfterPerf && !livePerf && (
-    <button onClick={() => navigateToPerformance(morningAfterPerf)} style={bandButton}>
+    <button onClick={() => morningAfterHref ? router.push(morningAfterHref) : navigateToPerformance(morningAfterPerf)} style={bandButton}>
       <span style={{ flex: 1, minWidth: 0 }}>
         <StatusLine color="var(--sl-gold-text)">
           {actingAs ? `${possessive(actingAs.artist_name)} set is in` : `Good night at ${morningAfterPerf.venue_name}`}
         </StatusLine>
-        <span style={bandTitle}>{morningAfterPerf.status === 'review' ? 'Give the setlist a quick look' : 'Ready to mark submitted'}</span>
+        <span style={bandTitle}>{morningAfterTitle}</span>
         <span style={bandSub}>
           {actingAs ? `${morningAfterPerf.venue_name}` : ''}
           {actingAs && songCountMap[morningAfterPerf.id] ? ' · ' : ''}
@@ -963,7 +999,7 @@ export default function DashboardPage() {
       </div>
       <div className="sl-recent" style={{ background: 'var(--sl-group)', borderRadius: 16, overflow: 'hidden', marginTop: 8 }}>
         {recentPerfs.map((perf, idx) => {
-          const displayStatus = getDisplayStatus(perf)
+          const displayStatus = getDisplayStatus(perf, readinessOf(perf))
           const d = showDay(perf, perf.show_timezone)
           const songCount = songCountMap[perf.id] || 0
           return (
