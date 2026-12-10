@@ -3,7 +3,7 @@
 // art direction: stage photography, bold type, room to breathe, restrained gold.
 //
 //   NightCard      the artist is the headline; venue, city, date and songs support it.
-//   MilestoneCard  a show that is itself the 25th, 50th, 75th… on the artist's record
+//   MilestoneCard  a show that is itself the 5th, 10th, 25th, 50th… on the artist's record
 //                  in show-date order (lib/record-summary.ts recordPositionOf).
 //
 // Neither says "tonight" or "new". The milestone says "Through <date>": the
@@ -91,14 +91,16 @@ export function NightCard({ format, photoUrl, artistName, venueName, city, date,
 
 export function MilestoneCard({ format, milestone, artistName, venueName, date }: {
   format: ShareFormat
-  milestone: number                 // this show's position on the record (a multiple of 25)
+  milestone: number                 // this show's position on the record (5, 10, or a multiple of 25)
   artistName: string; venueName: string
   date: string                      // display date of the show
 }) {
   const story = format === 'story'
-  // One gold dot per show, as on the dashboard: rows of 25 in groups of five.
-  // Beyond 100 shows the dots stop reading as a count, so they're left out.
+  // One gold dot per show, as on the dashboard: rows of 25 in groups of five
+  // (a shorter last row for 5 or 10). Beyond 100 shows the dots stop reading
+  // as a count, so they're left out.
   const rows = milestone <= 100 ? Math.ceil(milestone / 25) : 0
+  const groupsIn = (r: number) => Math.ceil(Math.min(25, milestone - r * 25) / 5)
   return (
     <Frame format={format} image="/share-cards/milestone-special-bg.png">
       <TopBar label="Milestone" />
@@ -108,8 +110,8 @@ export function MilestoneCard({ format, milestone, artistName, venueName, date }
         {rows > 0 && (
           <div aria-hidden="true" style={{ display: 'flex', flexDirection: 'column', gap: u(5), marginTop: u(story ? 14 : 10), width: u(262) }}>
             {Array.from({ length: rows }, (_, r) => (
-              <div key={r} style={{ display: 'flex', justifyContent: 'space-between' }}>
-                {Array.from({ length: 5 }, (_, g) => (
+              <div key={r} style={{ display: 'flex', justifyContent: groupsIn(r) === 5 ? 'space-between' : 'flex-start', gap: groupsIn(r) === 5 ? undefined : u(10.5) }}>
+                {Array.from({ length: groupsIn(r) }, (_, g) => (
                   <span key={g} style={{ display: 'flex', gap: u(3.5) }}>
                     {Array.from({ length: 5 }, (_, d) => <span key={d} style={{ width: u(6.5), height: u(6.5), borderRadius: '50%', background: GOLD }} />)}
                   </span>

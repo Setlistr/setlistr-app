@@ -236,7 +236,7 @@ function read(rel: string): string {
   check('Celebration: shared frame, shared estimate wording, the claim sheet opens only where the role can write', review.includes('<PageFrame style=') && review.includes('{ESTIMATE_DISCLAIMER}') && review.includes('aria-label="Open the claim sheet"') && review.includes('return canWrite') && review.includes("<button onClick={() => router.push(`/app/submit/${params.id}`)}"))
   check('Celebration: no unsupported first-live claims; ordinals are real', !/first time played live/i.test(review) && !/FIRST TIME PLAYED LIVE|LIVE DEBUT/.test(debutCard) && review.includes('First captured in Setlistr') && !review.includes('First appearance on your record') && review.includes('function ordinal('))
   check('Celebration: opens straight after save at the top; reduced motion shows everything at once', review.includes('setSeqPhase(7); setShowComplete(true)') && review.includes("window.scrollTo({ top: 0") && review.includes('@media (prefers-reduced-motion: reduce)') && review.includes("matchMedia('(prefers-reduced-motion: reduce)').matches) { setCount(target); return }"))
-  check('Celebration: optional intelligence has loading and failed states (never an endless loader)', review.includes("setIntelligenceState('failed')") && review.includes("intelligenceState === 'ok' && moment &&"))
+  check('Celebration: optional intelligence has loading and failed states (never an endless loader)', review.includes("setIntelligenceState('failed')") && review.includes("recordKnown && moment && (firstCaptured || intelligenceState === 'ok')") && review.includes("{ status: 'unavailable' }"))
 }
 
 console.log(`\n${pass} passed, ${fail} failed`)
