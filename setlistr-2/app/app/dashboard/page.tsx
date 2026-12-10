@@ -636,6 +636,10 @@ export default function DashboardPage() {
   // the record; the welcome points to it in History.
   const listedCount = performances.filter(p => p.data_source === 'setlistfm_imported').length
   const welcoming = !showLoading && !loadFailed && record.count === 0
+  // The first show on the record: Home says so and points to the next set
+  // (the gold capture control, no other start button); filing stays a
+  // secondary row in the ledger.
+  const firstShowHome = !showLoading && !loadFailed && record.count === 1
   useEffect(() => {
     if (!welcoming || actingAs || !userId) { setSpotifyRow('hide'); return }
     if (readSpotifyRowDismissed(userId)) { setSpotifyRow('hide'); return }
@@ -693,7 +697,9 @@ export default function DashboardPage() {
     : morningAfterReadiness.kind === 'details' && morningAfterReadiness.step ? morningAfterReadiness.step
     : 'Saved to your record'
   const morningAfterHref = morningAfterPerf && morningAfterReadiness && morningAfterReadiness.kind !== 'review' ? readinessHref(morningAfterPerf.id, morningAfterReadiness) : null
-  const reviewBand = morningAfterPerf && !livePerf && (
+  // After the first show, a saved setlist's filing step isn't the lead: it's
+  // the ledger's first row instead (a setlist still to review keeps the band).
+  const reviewBand = morningAfterPerf && !livePerf && !(firstShowHome && morningAfterReadiness?.kind !== 'review') && (
     <button onClick={() => morningAfterHref ? router.push(morningAfterHref) : navigateToPerformance(morningAfterPerf)} style={bandButton}>
       <span style={{ flex: 1, minWidth: 0 }}>
         <StatusLine color="var(--sl-gold-text)">
@@ -872,7 +878,24 @@ export default function DashboardPage() {
       </div>
     )
   } else {
-    poster = (
+    poster = firstShowHome ? (
+      // The first show: said in words, then the run to the next milestone.
+      <div style={{ paddingTop: hasBand ? 12 : 20 }}>
+        <h1 style={{ fontSize: 26, fontWeight: 800, letterSpacing: '-0.02em', lineHeight: 1.15, color: 'var(--sl-text)', margin: '0 0 8px', textWrap: 'balance', overflowWrap: 'anywhere' } as React.CSSProperties}>
+          {actingAs ? `${possessive(actingAs.artist_name)} first show is on the record.` : 'Your first show is on your record.'}
+        </h1>
+        <p style={{ ...captionStyle, margin: 0 }}>{actingAs ? 'Capture the next set to keep it growing.' : 'Capture your next set to keep it growing.'}</p>
+        <div style={{ marginTop: 16 }}>
+          <NextMilestoneRow count={record.count} />
+          {!hasBand && record.lastShow && (
+            <div style={rowBase}>
+              <span style={rowLabel}>Last show</span>
+              <span style={rowValue}>{lastShowLabel(record.lastShow.date)}</span>
+            </div>
+          )}
+        </div>
+      </div>
+    ) : (
       <>
         {overlineEl}
         <p style={heroStyle}>{record.count}</p>
@@ -890,11 +913,28 @@ export default function DashboardPage() {
         </div>
       </>
     )
+    // After the first show: its one filing step, by the shared readiness
+    // rule, first in the ledger. Setlistr prepares the claim sheet; the
+    // artist submits it.
+    const firstReadiness = firstShowHome && recordShows[0] ? readinessOf(recordShows[0]) : null
+    const firstHref = firstReadiness && recordShows[0] ? readinessHref(recordShows[0].id, firstReadiness) : null
+    const firstStep = firstReadiness && firstHref && firstReadiness.step && (firstReadiness.kind === 'details' || firstReadiness.kind === 'ready')
+      ? { label: firstReadiness.kind === 'ready' ? 'Your claim sheet is ready' : firstReadiness.step, note: firstReadiness.kind === 'ready' ? 'You submit it to your PRO yourself.' : 'For the claim sheet you submit to your PRO yourself.', href: firstHref }
+      : null
     ledger = (
       <>
         {/* Secondary: filing progress and the estimates, set apart by space and a heading. */}
         <h2 style={{ fontSize: 14, fontWeight: 600, color: 'var(--sl-text-2)', margin: 'var(--d-ledger-mt, 44px) 0 10px' }}>Filing and royalties</h2>
         <div style={{ borderTop: '1.5px solid var(--sl-text)' }}>
+          {firstStep && (
+            <Link href={firstStep.href} className="sl-hoverable" style={{ ...linkRow, color: 'inherit', textDecoration: 'none' }}>
+              <span style={rowLabel}>
+                <span style={{ color: 'var(--sl-text)', fontWeight: 600 }}>{firstStep.label}</span>
+                <span style={rowSmall}>{firstStep.note}</span>
+              </span>
+              {chevron}
+            </Link>
+          )}
           <div style={rowBase}>
             <span style={rowLabel}>Marked submitted</span>
             <span style={rowValue}>{record.submitted} <span style={unit}>of {record.count} {record.count === 1 ? 'show' : 'shows'}</span></span>
@@ -1020,6 +1060,17 @@ export default function DashboardPage() {
           )
         })}
       </div>
+      {/* Listed history stays a tap away after the first capture: in
+          History, never counted on the record. */}
+      {listedCount > 0 && (
+        <Link href="/app/history" className="sl-hoverable" style={{ ...linkRow, color: 'inherit', textDecoration: 'none', marginTop: 8 }}>
+          <span style={rowLabel}>
+            <span style={{ color: 'var(--sl-text)', fontWeight: 600 }}>Listed on setlist.fm</span>
+            <span style={rowSmall}>{listedCount} {listedCount === 1 ? 'listing' : 'listings'} in History · listed history, not counted</span>
+          </span>
+          {chevron}
+        </Link>
+      )}
     </>
   )
 

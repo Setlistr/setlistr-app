@@ -18,7 +18,7 @@
 // input, and any scroll/touch/key finishes the motion immediately.
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { MILESTONE_STEP } from '@/lib/record-summary'
+import { isMilestone, milestoneFor } from '@/lib/record-summary'
 import { NextMilestoneRow } from './NextMilestone'
 import { Skeleton } from '@/components/ui/Skeleton'
 
@@ -104,7 +104,7 @@ export function RecordFinish({ data, label, startRef, pipRef, onLanded }: {
       timers.push(window.setTimeout(() => {
         anims.push(orb.animate([{ opacity: 1 }, { opacity: 0 }], { duration: FADE_MS, fill: 'forwards' }))
         landedRef.current()
-        if (step && d.status === 'ready' && d.count % MILESTONE_STEP === 0) {
+        if (step && d.status === 'ready' && isMilestone(d.count)) {
           setPhase('hold')
           timers.push(window.setTimeout(() => { setPhase('rest'); finished = true }, HOLD_MS))
         } else { setPhase('rest'); finished = true }
@@ -146,7 +146,8 @@ export function RecordFinish({ data, label, startRef, pipRef, onLanded }: {
 
   const before = phase === 'pre' && (decision ? decision.step : data.added && data.isLatest)
   const shown = before ? data.count - 1 : data.count
-  const holdBlock = phase === 'hold' ? { first: data.count - MILESTONE_STEP + 1, next: data.count } : undefined
+  // The block this save just completed (the one milestoneFor gave the count before it).
+  const holdBlock = phase === 'hold' ? { first: milestoneFor(data.count - 1).first, next: data.count } : undefined
   const arrivedLate = !!decision && !decision.hadData
 
   // Lifetime progress in the dashboard's own small type: the label as its
