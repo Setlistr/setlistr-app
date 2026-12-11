@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createServerSupabaseClient } from '@/lib/supabase/server'
 import { previewWritesLocked, START_PREVIEW_MESSAGE } from '@/lib/previewWrites'
+import { startEligibility, startRefusalText } from '@/lib/tonightShows'
 
 // The single sanctioned entry point into live capture from a scheduled
 // show. Delegates every guarantee (atomicity, fresh authorization, same-
@@ -18,6 +19,23 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
   const supabase = await createServerSupabaseClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+
+  // The booking's start window (lib/tonightShows startEligibility), checked
+  // here as well as in the app: a hidden button is not a rule. Only a timed
+  // booking still 'scheduled' is checked; one already started (its capture
+  // rejoined or resumed), finished, cancelled, imported or date-only keeps
+  // start_scheduled_show's own answer. Read through the caller's session, so
+  // a show they can't see is left to the function, which refuses it as before.
+  const { data: booking, error: bookingError } = await supabase
+    .from('shows').select('status, scheduled_at, timezone, local_date').eq('id', params.id).maybeSingle()
+  if (bookingError) return NextResponse.json({ error: 'Could not start this show.' }, { status: 500 })
+  if (booking?.status === 'scheduled' && booking.scheduled_at) {
+    const window = startEligibility(booking, new Date())
+    if (!window.ok) {
+      const code = window.reason === 'overdue' ? 'SHOW_DATE_PASSED' : window.reason === 'not_yet' ? 'SHOW_NOT_YET' : 'SHOW_TIMEZONE_INVALID'
+      return NextResponse.json({ error: startRefusalText(window), code }, { status: 409 })
+    }
+  }
 
   const { data, error } = await supabase.rpc('start_scheduled_show', { p_show_id: params.id })
 
