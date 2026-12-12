@@ -59,6 +59,58 @@ function offsetLabel(instant: Date, zone: string): string {
   try { return new Intl.DateTimeFormat('en-US', { timeZone: zone, timeZoneName: 'longOffset' }).formatToParts(instant).find(p => p.type === 'timeZoneName')?.value || '' } catch { return '' }
 }
 
+// ── Starting a booking as tonight's performance ─────────────────────────
+// The one rule for every Start on a booking: the Tonight row (below),
+// Schedule, the manager views and the start route
+// (app/api/shows/schedule/[id]/start). A booking starts as tonight's show
+// only inside its start window, judged on the venue's own clock: its
+// venue-local date is today, or its start time passed within LOOK_BACK_MS
+// (a set running past midnight) or is within LOOK_AHEAD_MS (a set just after
+// midnight). Outside the window, starting it would record tonight's set
+// under another date. Recording a show that already happened is a different
+// action (upload a recording, or enter the setlist from New show).
+//
+// Exact boundaries: the clauses are ORed, so the window is one continuous
+// span from the EARLIER of (venue-local midnight starting the booking's
+// date, start − 12 h) to the LATER of (venue-local midnight ending that
+// date, start + 6 h), both ends inclusive. The 12 h / 6 h limits only
+// extend the day; they are not caps. A 9:00 PM booking opens at 12:00 AM
+// that day (21 h early) and closes at 3:00 AM; a 12:30 AM booking opens at
+// 12:30 PM the day before and closes at the end of its own day (23.5 h
+// after). The most a booking can open before or close after its start is
+// just under 24 h, or 25 h across a fall-back DST change. The performance
+// is always dated the booking's venue-local date.
+function inStartWindow(startMs: number, venueDate: string, venueToday: string, now: Date): boolean {
+  const since = now.getTime() - startMs
+  return venueDate === venueToday || (since >= 0 && since <= LOOK_BACK_MS) || (since < 0 && -since <= LOOK_AHEAD_MS)
+}
+
+export type StartEligibility =
+  | { ok: true }
+  | { ok: false; reason: 'overdue' | 'not_yet' | 'needs_time' | 'invalid_zone'; venueDate: string | null; venueToday: string | null }
+
+export function startEligibility(s: TonightShowInput, now: Date): StartEligibility {
+  if (!isValidZone(s.timezone)) return { ok: false, reason: 'invalid_zone', venueDate: null, venueToday: null }
+  const venueToday = zonedToday(now, s.timezone)
+  const t = s.scheduled_at ? Date.parse(s.scheduled_at) : NaN
+  if (Number.isNaN(t)) {
+    const d = s.local_date || null
+    return { ok: false, reason: d && d < venueToday ? 'overdue' : 'needs_time', venueDate: d, venueToday }
+  }
+  const venueDate = utcToZonedParts(new Date(t), s.timezone).dateStr
+  if (inStartWindow(t, venueDate, venueToday, now)) return { ok: true }
+  return { ok: false, reason: t < now.getTime() ? 'overdue' : 'not_yet', venueDate, venueToday }
+}
+
+// Why a booking can't be started now, and the existing routes instead.
+export function startRefusalText(e: Exclude<StartEligibility, { ok: true }>): string {
+  const d = e.venueDate && e.venueToday ? localDateText(e.venueDate, e.venueToday) : null
+  if (e.reason === 'overdue') return `This booking was for ${d || 'an earlier date'}, so it can’t be started as tonight’s show: tonight’s set would be recorded under that date. To capture tonight, start tonight’s booking or a new show. To record what was played on ${d || 'that date'}, upload a recording or add the setlist from New show.`
+  if (e.reason === 'not_yet') return `This booking is for ${d || 'a later date'}. It can be started on the day of the show. To capture tonight, start tonight’s booking or a new show.`
+  if (e.reason === 'invalid_zone') return 'This booking’s time zone isn’t recognised, so its date can’t be checked. Edit the show and choose the venue’s time zone.'
+  return 'Add a start time before starting capture: choose Edit show in the show’s menu.'
+}
+
 // deviceZone: the viewer's IANA zone, used only to decide whether to SHOW
 // the venue's zone — never to decide a show's date.
 export function tonightShows<T extends TonightShowInput>(shows: T[], now: Date, deviceZone: string | null): TonightItem<T>[] {
@@ -71,9 +123,7 @@ export function tonightShows<T extends TonightShowInput>(shows: T[], now: Date, 
       const t = Date.parse(s.scheduled_at)
       if (Number.isNaN(t)) continue
       const { dateStr, timeStr } = utcToZonedParts(new Date(t), s.timezone)
-      const since = now.getTime() - t
-      const eligible = dateStr === today || (since >= 0 && since <= LOOK_BACK_MS) || (since < 0 && -since <= LOOK_AHEAD_MS)
-      if (!eligible) continue
+      if (!inStartWindow(t, dateStr, today, now)) continue
       const dayText = dateStr === today ? 'Today' : dateStr === tomorrow ? 'Tomorrow' : localDateText(dateStr, today)
       const instant = new Date(t)
       const zoneDiffers = !deviceZone || !isValidZone(deviceZone) || offsetLabel(instant, s.timezone) !== offsetLabel(instant, deviceZone)
