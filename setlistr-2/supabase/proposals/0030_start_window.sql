@@ -19,11 +19,14 @@
 -- call this function; date-only bookings (still SHOW_NEEDS_START_TIME).
 --
 -- New errors (P0001): SHOW_DATE_PASSED, SHOW_NOT_YET, SHOW_TIMEZONE_INVALID.
--- The start route in #32 answers these cases itself before calling, with the
--- same codes; a call that reaches the function at the exact boundary (app and
--- database clocks differ by milliseconds) gets the route's generic
--- "Could not start this show." until the route maps these codes too.
+-- The start route in #32 (38b15c0 and later) checks the window itself first
+-- and maps these codes to the same 409 answers, so a booking that changes or
+-- leaves its window between that check and this function is explained too.
+-- An older route answers them with its generic "Could not start this show."
+-- (500); nothing is written either way.
 --
+-- Preflight: 0030_start_window.preflight.sql (read-only). Release order,
+-- rollback and compatibility: 0030_start_window.RELEASE.md.
 -- Rollback: 0030_start_window.down.sql (restores 0028's function text).
 BEGIN;
 
