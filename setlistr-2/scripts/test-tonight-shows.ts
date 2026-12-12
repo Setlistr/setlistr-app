@@ -66,6 +66,10 @@ check('date-only booking: past date is overdue; today needs a time', (() => { co
 check('invalid or missing zone: not startable (never inferred)', (() => { const a = e(s('x', '2027-01-01T03:00:00Z', 'Not/AZone'), nye), b = e(s('y', '2027-01-01T03:00:00Z', null), nye); return !a.ok && a.reason === 'invalid_zone' && !b.ok && b.reason === 'invalid_zone' })())
 check('refusal text names the booking’s date and offers the existing routes', (() => { const r = e(dec26, nye); if (r.ok) return false; const t = startRefusalText(r); return /Sat, Dec 26/.test(t) && /start tonight’s booking or a new show/.test(t) && /upload a recording or add the setlist from New show/.test(t) })(), (() => { const r = e(dec26, nye); return r.ok ? null : startRefusalText(r) })())
 check('not-yet text names the later date', (() => { const r = e(dec31, boxing); return !r.ok && /Thu, Dec 31/.test(startRefusalText(r)) && /on the day of the show/.test(startRefusalText(r)) })())
+// Exact boundaries (lib comment): earlier of (day start, start − 12 h) to later of (day end, start + 6 h).
+check('9 PM booking: opens at 12:00 AM that day (21 h early), not at 11:59 PM the day before', e(dec26, new Date('2026-12-26T05:00:00Z')).ok && !e(dec26, new Date('2026-12-26T04:59:00Z')).ok)
+check('9 PM booking: still startable at 3:00 AM, not at 3:01 AM', e(dec26, new Date('2026-12-27T08:00:00Z')).ok && !e(dec26, new Date('2026-12-27T08:01:00Z')).ok)
+check('12:30 AM booking: opens 12:30 PM the day before; startable at 11:59 PM its own day (23.5 h after)', (() => { const b = s('b', '2026-12-27T05:30:00Z', TOR); return e(b, new Date('2026-12-26T17:30:00Z')).ok && !e(b, new Date('2026-12-26T17:29:00Z')).ok && e(b, new Date('2026-12-28T04:59:00Z')).ok && !e(b, new Date('2026-12-28T05:00:00Z')).ok })())
 // The Tonight row and startEligibility are the same rule: across zones and a
 // sweep of instants, a timed booking is offered in the Tonight row exactly
 // when it is startable.

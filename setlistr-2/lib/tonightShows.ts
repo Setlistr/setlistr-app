@@ -69,6 +69,17 @@ function offsetLabel(instant: Date, zone: string): string {
 // midnight). Outside the window, starting it would record tonight's set
 // under another date. Recording a show that already happened is a different
 // action (upload a recording, or enter the setlist from New show).
+//
+// Exact boundaries: the clauses are ORed, so the window is one continuous
+// span from the EARLIER of (venue-local midnight starting the booking's
+// date, start − 12 h) to the LATER of (venue-local midnight ending that
+// date, start + 6 h), both ends inclusive. The 12 h / 6 h limits only
+// extend the day; they are not caps. A 9:00 PM booking opens at 12:00 AM
+// that day (21 h early) and closes at 3:00 AM; a 12:30 AM booking opens at
+// 12:30 PM the day before and closes at the end of its own day (23.5 h
+// after). The most a booking can open before or close after its start is
+// just under 24 h, or 25 h across a fall-back DST change. The performance
+// is always dated the booking's venue-local date.
 function inStartWindow(startMs: number, venueDate: string, venueToday: string, now: Date): boolean {
   const since = now.getTime() - startMs
   return venueDate === venueToday || (since >= 0 && since <= LOOK_BACK_MS) || (since < 0 && -since <= LOOK_AHEAD_MS)
