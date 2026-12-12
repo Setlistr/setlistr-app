@@ -56,10 +56,11 @@ ORDER BY t.tgname;
 
 -- 5. Time zone names. Settles: 0030's zone check (pg_timezone_names) knows
 --    the IANA zones bookings use.
---    Local: t | t | f
-SELECT (SELECT count(*) FROM pg_catalog.pg_timezone_names) > 400,
-       EXISTS (SELECT 1 FROM pg_catalog.pg_timezone_names WHERE name = 'America/Toronto'),
-       EXISTS (SELECT 1 FROM pg_catalog.pg_timezone_names WHERE name = 'Not/AZone');
+--    Local: t | t | f. (Columns are named: unnamed, the two EXISTS columns
+--    collapse into one in the API's JSON output.)
+SELECT (SELECT count(*) FROM pg_catalog.pg_timezone_names) > 400 AS has_zone_list,
+       EXISTS (SELECT 1 FROM pg_catalog.pg_timezone_names WHERE name = 'America/Toronto') AS has_toronto,
+       EXISTS (SELECT 1 FROM pg_catalog.pg_timezone_names WHERE name = 'Not/AZone') AS has_fake_zone;
 
 -- 6. Server version. Local: PostgreSQL 17.6.
 SELECT version();
@@ -69,8 +70,26 @@ ROLLBACK;
 -- 7. AFTER applying (read-only, run separately): the new text is installed
 --    and nothing else about the function changed.
 --    Expected: md5 256fcd6941acbc585777075edc96c5b3; owner, SECURITY DEFINER,
---    search_path, result type and every grant identical to steps 2 and 3.
+--    search_path, result type and every grant identical to steps 2 and 3
+--    AS RECORDED ON PRODUCTION (below), i.e. proacl
+--    {postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}.
 -- BEGIN READ ONLY;
 -- SELECT pg_get_userbyid(proowner), prosecdef, proconfig::text, md5(prosrc), proacl::text
 -- FROM pg_proc WHERE oid = 'public.start_scheduled_show(uuid)'::regprocedure;
 -- ROLLBACK;
+
+-- ── PRODUCTION RESULTS, 2026-12-12 (steps 1-6, Management API, read_only: true;
+--    catalogue only, no table rows) ──────────────────────────────────────────
+-- 1. 1                                                            MATCH
+-- 2. start_scheduled_show(uuid) | postgres | plpgsql | true | v |
+--    {"search_path=\"\""} | TABLE(performance_id uuid, already_started boolean) |
+--    d339aa2c273952a0d643c2e8cfa1ac99                             MATCH (reviewed 0028 text)
+-- 3. {postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres};
+--    anon false, authenticated true, service_role true, public false.
+--    DIFFERS FROM LOCAL (local also grants anon), MATCHES 0020's intent
+--    (anon and PUBLIC revoked). Not a blocker: 0030 keeps these grants.
+-- 4. can_write_for 6cd2b0b2884af8505d2e2eafde8ae585; both guards with the
+--    listed md5s, enabled (O)                                     MATCH
+-- 5. true | true | false (run again with the column names above; the first
+--    run's unnamed columns returned only the last EXISTS)         MATCH
+-- 6. PostgreSQL 17.6 (compiled by gcc 13.2.0; local gcc 15.2.0)  MATCH (same server version)
