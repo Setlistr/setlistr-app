@@ -7,7 +7,7 @@ import { estimateRoyalties, capacityToBand } from '@/lib/royalty-estimate'
 import { useActingAs } from '@/components/ActingAsProvider'
 import { isRealVenue } from '@/lib/performance-status'
 import { showDay, showDayKey, compareShowsNewestFirst } from '@/lib/show-date'
-import { computeFilingStatus, type FilingStatusResult } from '@/lib/filing-status'
+import { computeFilingStatus, showReadiness, type FilingStatusResult, type ShowReadiness } from '@/lib/filing-status'
 import { loadFilingProfile } from '@/lib/load-filing-profile'
 import { readClaimInputs } from '@/lib/claim-inputs-storage'
 import { countsFromRows } from '@/lib/submissions-nav-counts'
@@ -65,19 +65,26 @@ type Performance = {
   // it is on the Filing Queue — not "Ready to submit" merely because its
   // raw `status` says complete/completed/exported.
   filing: FilingStatusResult
+  // What the row says: the shared readiness rule (lib/filing-status.ts
+  // showReadiness), the same one Home uses. A saved show missing a filing
+  // detail stays "Saved", with its next step; only a show whose setlist
+  // hasn't been reviewed "Needs review".
+  readiness: ShowReadiness
 }
 
 function getDisplayStatus(p: Performance): { label: string; color: string } {
+  const r = p.readiness
   // 'submitted' is purely the artist's own self-reported action — Setlistr
   // never files with a PRO or verifies receipt (see markSubmitted() in
   // app/app/submit/[id]/page.tsx). "Marked Submitted" says exactly that;
   // "Submitted" on its own reads as if someone/something confirmed it.
-  if (p.submission_status === 'submitted') return { label: 'Marked Submitted', color: C.green }
-  if (p.status === 'live' || p.status === 'pending') return { label: 'Live', color: C.red }
-  if (p.filing.state === 'ready') return { label: 'Ready to submit', color: 'var(--sl-gold-text)' }
-  // Same quiet text colour the Filing Queue uses for this state, so it
-  // reads differently from Ready to submit (gold) at a glance.
-  return { label: 'Needs Review', color: C.secondary }
+  if (r.kind === 'submitted') return { label: 'Marked Submitted', color: C.green }
+  if (r.kind === 'live') return { label: 'Live', color: C.red }
+  if (r.kind === 'ready') return { label: 'Ready to submit', color: 'var(--sl-gold-text)' }
+  if (r.kind === 'details' && r.shortStep) return { label: `Saved · ${r.shortStep}`, color: C.secondary }
+  // Same quiet text colour the Filing Queue uses, so these read differently
+  // from Ready to submit (gold) at a glance.
+  return { label: r.label, color: C.secondary }
 }
 
 // Imported setlist.fm listings: listed history, shown in their own section.
@@ -219,6 +226,7 @@ export default function HistoryPage() {
             },
             songCount, filingCtx.profile, filingCtx.isDelegate, claimInputs,
           )
+          const readiness = showReadiness({ status: p.status, submission_status: p.submission_status || null }, filing, filingCtx.isDelegate)
           return {
             id: p.id, venue_name: p.venue_name, artist_name: p.artist_name,
             city: p.city, country: p.country, status: p.status,
@@ -234,6 +242,7 @@ export default function HistoryPage() {
             data_source: p.data_source || null,
             notes: p.notes || null,
             filing,
+            readiness,
           }
         })
         // By the day each show happened: imported listings have no start
@@ -349,9 +358,10 @@ export default function HistoryPage() {
       // Listed history has no filing status.
       result = result.filter(p => {
         if (isListed(p)) return false
-        if (statusFilter === 'submitted') return p.filing.state === 'submitted'
-        if (statusFilter === 'review')    return p.filing.state === 'needs_review'
-        if (statusFilter === 'complete')  return p.filing.state === 'ready'
+        if (statusFilter === 'submitted') return p.readiness.kind === 'submitted'
+        if (statusFilter === 'review')    return p.readiness.kind === 'review'
+        if (statusFilter === 'details')   return p.readiness.kind === 'details'
+        if (statusFilter === 'complete')  return p.readiness.kind === 'ready'
         return true
       })
     }
@@ -393,16 +403,16 @@ export default function HistoryPage() {
     : listedTotal !== null && importedCount < listedTotal ? `Listed history since ${listedSince}, from ${importedCount} of the ${listedTotal} shows listed on setlist.fm.`
     : `Listed history since ${listedSince}, from the ${importedCount} ${importedCount === 1 ? 'listing' : 'listings'} imported. setlist.fm may list more.`
 
-  // counts, the banner below, and the "File them" action all key off the
-  // exact same p.filing.state computeFilingStatus() produced — the same
-  // rule the Filing Queue uses. A show still needing its setlist reviewed
-  // or a required filing detail filled in is 'needs_review' here too, not
-  // "Ready to submit" just because its raw status says complete.
+  // The filters and their counts key off the same p.readiness the rows say:
+  // a setlist still to review is "Needs review"; a saved show missing a
+  // filing detail is "Details needed"; "Ready to submit" is the Filing
+  // Queue's own rule (computeFilingStatus), never just a complete status.
   const counts = {
     all:       performances.length,
-    review:    recordAll.filter(p => p.filing.state === 'needs_review').length,
-    complete:  recordAll.filter(p => p.filing.state === 'ready').length,
-    submitted: recordAll.filter(p => p.filing.state === 'submitted').length,
+    review:    recordAll.filter(p => p.readiness.kind === 'review').length,
+    details:   recordAll.filter(p => p.readiness.kind === 'details').length,
+    complete:  recordAll.filter(p => p.readiness.kind === 'ready').length,
+    submitted: recordAll.filter(p => p.readiness.kind === 'submitted').length,
   }
 
   function renderRow(perf: Performance) {
@@ -541,7 +551,7 @@ export default function HistoryPage() {
             screens show the status filters inline with Dates and wrap as one
             group. Edit sits apart, at the list's top edge. */}
         {(() => {
-          const STATUS = { all: 'All', review: 'Needs review', complete: 'Ready to submit', submitted: 'Marked submitted' } as Record<string, string>
+          const STATUS = { all: 'All', review: 'Needs review', details: 'Details needed', complete: 'Ready to submit', submitted: 'Marked submitted' } as Record<string, string>
           const activeCount = (statusFilter !== 'all' ? 1 : 0) + (dateFrom || dateTo ? 1 : 0)
           const fmt = (d: string) => new Date(d + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
           const active = [
@@ -566,6 +576,7 @@ export default function HistoryPage() {
                   {([
                     { key: 'all',       color: C.muted,  count: counts.all },
                     { key: 'review',    color: C.gold,   count: counts.review },
+                    { key: 'details',   color: C.gold,   count: counts.details },
                     { key: 'complete',  color: C.gold,   count: counts.complete },
                     { key: 'submitted', color: C.green,  count: counts.submitted },
                   ] as const).map(tab => {

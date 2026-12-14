@@ -574,18 +574,20 @@ export default function ReviewPage({ params }: { params: { id: string } }) {
           .in('status', ['complete', 'completed', 'review'])
           .neq('data_source', 'setlistfm_imported'),
 
-        // Visits to this specific venue
+        // Shows at this venue on the record, counted by the recorded-show rule
+        // (isCapturedShow, below): setlist.fm listings, drafts and live rows
+        // are never visits.
         supabase
           .from('performances_visible')
-          .select('*', { count: 'exact', head: true })
+          .select('id, venue_name, status, data_source')
           .eq('user_id', uid)
-          .eq('venue_name', venueName)
-          .in('status', ['complete', 'completed']),
+          .eq('venue_name', venueName),
 
         // confirmed_count === 1 after this save: the song's first confirmed
-        // appearance in the catalog (user_songs). It does not prove a first
-        // live performance (imported or earlier history may predate it), so
-        // the UI says "First appearance on your record".
+        // appearance in the catalog (user_songs), i.e. the first time it was
+        // captured in Setlistr. It does not prove a first live performance
+        // (imported or earlier history may predate it), so the UI says
+        // "First captured in Setlistr".
         supabase
           .from('user_songs')
           .select('song_title')
@@ -604,7 +606,7 @@ export default function ReviewPage({ params }: { params: { id: string } }) {
       if (totalResult.error || venueResult.error || debutResult.error) throw totalResult.error || venueResult.error || debutResult.error
       const capturedShows = totalResult.count || 0
       const totalShows = capturedShows
-      const venueVisits = venueResult.count || 0
+      const venueVisits = (venueResult.data || []).filter(isCapturedShow).length
       // A failed catalog write can leave a returning song at count 1, so
       // first appearances are only shown when every write landed.
       const songDebuts = catalogComplete ? debutResult.data?.map((r: { song_title: string }) => r.song_title) || [] : []
@@ -1307,14 +1309,16 @@ export default function ReviewPage({ params }: { params: { id: string } }) {
     const verifiedSongs = songCount - unidentifiedCount
 
     // One moment, the first that applies of the ones the app already finds:
-    // a milestone, a new room, a first appearance on the record, back again.
+    // a milestone, a new room, songs first captured in Setlistr, back again.
+    // Each says only what the record shows: shows and songs captured in
+    // Setlistr, never that the artist hadn't played them before.
     // None (or not loaded): no moment line.
     let moment: { label: string; detail: string } | null = null
     if (intelligence) {
       const v = intelligence.venueVisits
       if (heldMilestone) moment = { label: 'Milestone', detail: `Show ${heldMilestone} on your record` }
-      else if (v === 1) moment = { label: 'New room', detail: 'Your first show here.' }
-      else if (intelligence.songDebuts.length > 0) moment = { label: 'First appearance on your record', detail: intelligence.songDebuts.join(', ') }
+      else if (v === 1) moment = { label: 'New room', detail: 'Your first show here captured in Setlistr.' }
+      else if (intelligence.songDebuts.length > 0) moment = { label: 'First captured in Setlistr', detail: intelligence.songDebuts.join(', ') }
       else if (v > 1) moment = { label: 'Back again', detail: `${ordinal(v)} show at ${performance?.venue_name}` }
     }
     const meta = [performance?.city, showDate, durMins ? `${durMins} min` : null].filter(Boolean).join(' · ')
