@@ -227,6 +227,14 @@ const COMPLETE_OWNER_PROFILE: FilingProfileFields = {
   check('15j. a teammate is told it waits on the artist, with no Settings link', delegate.kind === 'details' && delegate.step === 'Waiting on the artist’s PRO details' && readinessHref('p1', delegate) === null)
   const showField = r({ ...BASE_PERF, venue_capacity: null }, 5, { pro_affiliation: 'SOCAN', legal_name: 'Jane', ipi_number: '1' })
   check('15k. a show detail missing: its step is on the claim sheet', showField.kind === 'details' && !!showField.step && showField.step.endsWith('on the claim sheet') && readinessHref('p1', showField) === '/app/submit/p1', JSON.stringify(showField))
+  // The Filing Queue row's step is showReadiness' shortStep: the same words Home and History use.
+  check('15m. not reviewed: the step is "Review the setlist" (whatever else is missing)', unreviewed.shortStep === 'Review the setlist')
+  const noProNoSongs = r(BASE_PERF, 0, noPro)
+  check('15n. saved, no PRO and no songs: the PRO comes first, as on Home and History', noProNoSongs.kind === 'details' && noProNoSongs.shortStep === 'Choose your PRO', JSON.stringify(noProNoSongs))
+  const noProNoCity = r({ ...BASE_PERF, city: null }, 5, noPro)
+  check('15o. saved, no PRO: the account step leads even when a show detail is also unknown', noProNoCity.shortStep === 'Choose your PRO')
+  const showFieldMissing = computeFilingStatus({ ...BASE_PERF, venue_capacity: null }, 5, { pro_affiliation: 'SOCAN', legal_name: 'Jane', ipi_number: '1' }, false, {}).missing
+  check('15p. a show detail reads "Add the <first missing field>" (same as the queue used to say)', showField.shortStep === `Add the ${showFieldMissing[0]}`, JSON.stringify({ showField, showFieldMissing }))
   check('15l. no readiness wording claims Setlistr submits', [saved, unreviewed, noName, ready, submitted, delegate, showField].every(x => !/we submit|setlistr submits|submitted for you/i.test(`${x.label} ${x.step || ''}`)))
 }
 

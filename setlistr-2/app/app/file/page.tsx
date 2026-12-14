@@ -3,7 +3,7 @@ import { useEffect, useState, Fragment } from 'react'
 import { useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
 import { useActingAs } from '@/components/ActingAsProvider'
-import { computeFilingStatus, filingActionPath, type FilingStatusResult, type FilingAction } from '@/lib/filing-status'
+import { computeFilingStatus, filingActionPath, showReadiness, type FilingStatusResult, type FilingAction } from '@/lib/filing-status'
 import { isCapturedShow } from '@/lib/performance-status'
 import { loadFilingProfile, type FilingProfileContext } from '@/lib/load-filing-profile'
 import { readClaimInputs } from '@/lib/claim-inputs-storage'
@@ -35,6 +35,8 @@ type ShowRow = {
   // The show's own day (lib/show-date.ts), for the row date and the deadline.
   day: Date
   status: FilingStatusResult
+  // The one next step, in the shared readiness rule's words (see buildRows).
+  step: string
   action: FilingAction
   songCount: number
   // Only ever set when the deadline itself decided it needs attention
@@ -69,17 +71,6 @@ const STATE_ORDER: Record<FilingStatusResult['state'], number> = { needs_review:
 
 // Details that belong to the account, not the show: said once, above the list.
 const PROFILE_FIELDS = new Set(['No PRO selected', 'legal name', 'IPI number'])
-const STEP_FIELD: Record<string, string> = { city: 'Add the city', 'venue capacity': 'Add the venue capacity', 'start time': 'Add the start time', 'ticket price': 'Add the ticket price', promoter: 'Add the promoter', attendance: 'Add the attendance' }
-
-// The one next step for a show, in the status line's words. computeFilingStatus
-// orders `missing` by importance, so the first show-level entry is the step.
-function nextStepFor(status: FilingStatusResult): string {
-  if (status.state === 'ready') return 'Ready to submit'
-  const showOnly = status.missing.filter(m => !PROFILE_FIELDS.has(m))
-  if (showOnly[0] === 'setlist not yet reviewed' || showOnly[0] === 'no songs added') return 'Review the setlist'
-  if (showOnly.length > 0) return STEP_FIELD[showOnly[0]] || `Add the ${showOnly[0]}`
-  return 'Waiting on your details'
-}
 function joinFields(fields: string[]): string {
   const f = fields.map(x => x === 'No PRO selected' ? 'PRO' : x)
   return f.length <= 1 ? f.join('') : `${f.slice(0, -1).join(', ')} and ${f[f.length - 1]}`
@@ -176,6 +167,11 @@ export default function FilingQueuePage() {
         const songCount = songCountMap[p.id] || 0
         const claimInputs = viewerId ? readClaimInputs(viewerId, p.id) : {}
         const status = computeFilingStatus(perfFields, songCount, ctx.profile, ctx.isDelegate, claimInputs)
+        // The one next step, by the shared readiness rule (lib/filing-status.ts
+        // showReadiness), so this row says what Home and History say about
+        // the same show: its setlist to review, then the first missing detail.
+        const readiness = showReadiness(perfFields, status, ctx.isDelegate)
+        const step = status.state === 'ready' ? 'Ready to submit' : readiness.shortStep || readiness.label
         const action = filingActionPath(p.id, p.status, songCount)
         const day = showDay(p, p.shows?.timezone) || parseLocalDate(p.started_at)
         const computedDeadline = p.started_at ? filingDeadlineLabel(ctx.profile.pro_affiliation, day) : null
@@ -183,7 +179,7 @@ export default function FilingQueuePage() {
         const estimate = status.state === 'ready' && songCount > 0
           ? estimateRoyalties({ songCount, venueCapacityBand: capacityToBand(perfFields.venue_capacity), showType: (p.shows?.show_type || p.show_type || 'single') as any, territory: getTerritory(p.country, p.city) }).expected
           : null
-        return { id: p.id, venue_name: p.venue_name, city: p.city || null, started_at: p.started_at, day, status, action, songCount, deadline, estimate }
+        return { id: p.id, venue_name: p.venue_name, city: p.city || null, started_at: p.started_at, day, status, step, action, songCount, deadline, estimate }
       })
 
       built.sort((a, b) => {
@@ -279,7 +275,7 @@ export default function FilingQueuePage() {
               const startsReady = row.status.state === 'ready' && (i === 0 || rows[i - 1].status.state !== 'ready')
               const readyRows = startsReady ? rows.filter(r => r.status.state === 'ready') : []
               const readyTotal = readyRows.reduce((sum, r) => sum + (r.estimate || 0), 0)
-              const step = nextStepFor(row.status)
+              const step = row.step
               return (
                 <Fragment key={row.id}>
                   {startsReady && (
