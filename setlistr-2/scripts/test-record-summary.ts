@@ -29,9 +29,17 @@ const show = (o: Partial<RecordShow> = {}): RecordShow => ({
   const m3 = milestoneFor(200)
   check('milestone exactly 200 -> next block 201..225, 25 to go', m3.first === 201 && m3.next === 225 && m3.toGo === 25, JSON.stringify(m3))
   const m4 = milestoneFor(0)
-  check('milestone 0 -> 1..25', m4.first === 1 && m4.next === 25 && m4.toGo === 25)
+  check('milestone 0 -> 1..5', m4.first === 1 && m4.next === 5 && m4.toGo === 5, JSON.stringify(m4))
+  const m1 = milestoneFor(1)
+  check('first show -> Show 5, 4 to go', m1.first === 1 && m1.next === 5 && m1.toGo === 4, JSON.stringify(m1))
   const m5 = milestoneFor(7)
-  check('milestone 7 -> 1..25, 18 to go', m5.next === 25 && m5.toGo === 18)
+  check('milestone 7 -> 6..10, 3 to go', m5.first === 6 && m5.next === 10 && m5.toGo === 3, JSON.stringify(m5))
+  const m6 = milestoneFor(5)
+  check('milestone exactly 5 -> next block 6..10', m6.first === 6 && m6.next === 10 && m6.toGo === 5, JSON.stringify(m6))
+  const m7 = milestoneFor(10)
+  check('milestone exactly 10 -> 11..25, 15 to go (then every 25)', m7.first === 11 && m7.next === 25 && m7.toGo === 15, JSON.stringify(m7))
+  const m8 = milestoneFor(25)
+  check('milestone exactly 25 -> 26..50', m8.first === 26 && m8.next === 50 && m8.toGo === 25, JSON.stringify(m8))
 }
 
 // ── summarizeRecord: one definition for every figure ───────────────────
@@ -49,7 +57,7 @@ const show = (o: Partial<RecordShow> = {}): RecordShow => ({
   const s = summarizeRecord(perfs)
   check('count uses isCapturedShow (3 of 8)', s.count === 3, String(s.count))
   check('submitted counts only within the same set (2, not 4)', s.submitted === 2, String(s.submitted))
-  check('milestone derives from the same count', s.milestone.toGo === 25 - 3)
+  check('milestone derives from the same count (3 -> Show 5, 2 to go)', s.milestone.next === 5 && s.milestone.toGo === 5 - 3)
   check('submitted never exceeds the denominator', s.submitted <= s.count)
 }
 
@@ -102,6 +110,7 @@ const show = (o: Partial<RecordShow> = {}): RecordShow => ({
   check('position follows show date, not creation order', recordPositionOf(fifty, 's1') === 1 && recordPositionOf(fifty, 's50') === 50)
   check('the 50th show by date holds milestone 50', milestoneHeldBy(fifty, 's50') === 50)
   check('the 25th holds 25; the 24th and 49th hold none', milestoneHeldBy(fifty, 's25') === 25 && milestoneHeldBy(fifty, 's24') === null && milestoneHeldBy(fifty, 's49') === null)
+  check('the 5th and 10th hold 5 and 10; the 1st and 6th hold none', milestoneHeldBy(fifty, 's5') === 5 && milestoneHeldBy(fifty, 's10') === 10 && milestoneHeldBy(fifty, 's1') === null && milestoneHeldBy(fifty, 's6') === null)
   // A backdated show added later moves every later show up one.
   const backdated = [...fifty, show({ id: 'early', performance_date: '2025-12-15', started_at: '2025-12-15T02:00:00Z', created_at: '2027-01-05T00:00:00Z' })]
   check('backdated show: the old 50th becomes the 51st and holds nothing', recordPositionOf(backdated, 's50') === 51 && milestoneHeldBy(backdated, 's50') === null)

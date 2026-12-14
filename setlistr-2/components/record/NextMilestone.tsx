@@ -1,6 +1,6 @@
 // The record's "Next milestone" row: one dot per show in the current block
-// of 25 (lib/record-summary.ts milestoneFor), filled gold through the record
-// count, the rest outlined, in groups of five. Shared by the dashboard ledger
+// (lib/record-summary.ts milestoneFor: 1–5, 6–10, 11–25, then blocks of 25),
+// filled gold through the record count, the rest outlined, in groups of five. Shared by the dashboard ledger
 // and the post-save celebration so the two can never drift apart.
 //
 // Sizes read --d-* so a wider layout can set the approved desktop

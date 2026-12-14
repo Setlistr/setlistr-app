@@ -19,6 +19,13 @@ export type RecordShow = PerformanceLifecycleFields & {
 }
 
 export const MILESTONE_STEP = 25
+// The record's milestones: shows 5 and 10, then every MILESTONE_STEP (25, 50,
+// 75…). The same list for Home's Next milestone row, the post-save
+// celebration and the milestone a show holds.
+export const EARLY_MILESTONES = [5, 10]
+export function isMilestone(n: number): boolean {
+  return n > 0 && (EARLY_MILESTONES.includes(n) || n % MILESTONE_STEP === 0)
+}
 
 export type RecordSummary = {
   count: number
@@ -45,12 +52,16 @@ export function showDate(p: Pick<RecordShow, 'performance_date' | 'started_at' |
   return isNaN(t.getTime()) ? null : t
 }
 
-// The block of MILESTONE_STEP shows the current count sits in: shows
-// first..next, filled through `count`. Reaching a milestone exactly starts
-// the next block (200 → 201..225, 25 to go).
+// The block the current count sits in, from the show after the previous
+// milestone to the next one (1..5, 6..10, 11..25, 26..50, …), filled through
+// `count`. Reaching a milestone exactly starts the next block (5 → 6..10,
+// 200 → 201..225).
 export function milestoneFor(count: number): RecordSummary['milestone'] {
-  const next = (Math.floor(Math.max(0, count) / MILESTONE_STEP) + 1) * MILESTONE_STEP
-  return { first: next - MILESTONE_STEP + 1, next, toGo: next - count }
+  const c = Math.max(0, count)
+  const next = EARLY_MILESTONES.find(m => m > c) ?? (Math.floor(c / MILESTONE_STEP) + 1) * MILESTONE_STEP
+  // The milestone before it: 0, 5, 10, then the previous multiple of 25.
+  const previous = next > MILESTONE_STEP ? next - MILESTONE_STEP : [0, ...EARLY_MILESTONES].filter(m => m < next).pop()!
+  return { first: previous + 1, next, toGo: next - count }
 }
 
 export function summarizeRecord(perfs: RecordShow[]): RecordSummary {
@@ -84,11 +95,11 @@ export function recordPositionOf(perfs: RecordShow[], id: string): number | null
   return ordered.findIndex(p => p.id === id) + 1
 }
 
-// The milestone a show holds, if any: its position when that is a multiple of
-// MILESTONE_STEP (25, 50, 75…). Earned by the show, not by a save.
+// The milestone a show holds, if any: its position when that is a milestone
+// (5, 10, 25, 50, 75…). Earned by the show, not by a save.
 export function milestoneHeldBy(perfs: RecordShow[], id: string): number | null {
   const position = recordPositionOf(perfs, id)
-  return position && position % MILESTONE_STEP === 0 ? position : null
+  return position && isMilestone(position) ? position : null
 }
 
 // "Today", "Yesterday", "9 days ago" — calendar days, not 24-hour periods —

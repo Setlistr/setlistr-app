@@ -30,7 +30,7 @@ import { Skeleton } from '@/components/ui/Skeleton'
 import { useWorkspaceRole } from '@/components/layout/WorkspaceRole'
 import { RecordFinish, ORB_GOLD, type RecordFinishData } from '@/components/record/RecordFinish'
 import { isCapturedShow } from '@/lib/performance-status'
-import { summarizeRecord, milestoneHeldBy, MILESTONE_STEP } from '@/lib/record-summary'
+import { summarizeRecord, milestoneHeldBy } from '@/lib/record-summary'
 import { showDay } from '@/lib/show-date'
 
 const C = {
@@ -408,9 +408,14 @@ export default function ReviewPage({ params }: { params: { id: string } }) {
   // The record counter shown after the save, counted as the dashboard counts.
   const [recordFinish, setRecordFinish] = useState<RecordFinishData>({ status: 'loading' })
   const [orbLanded, setOrbLanded] = useState(false)
-  // The milestone this show holds on the artist's record (25, 50, 75…), if
+  // The milestone this show holds on the artist's record (5, 10, 25, 50…), if
   // any: earned by the show's place in show-date order, not by this save.
   const [heldMilestone, setHeldMilestone] = useState<number | null>(null)
+  // From the same record read: this is the only show captured in Setlistr
+  // (the first), and how many setlist.fm listings the artist added — said
+  // apart from the record, never counted in it.
+  const [firstCaptured, setFirstCaptured] = useState(false)
+  const [listedCount, setListedCount] = useState(0)
   const [shareFormat, setShareFormat] = useState<ShareFormat>('story')
   const [shareState, setShareState] = useState<'idle' | 'working' | 'failed'>('idle')
   const venueHeadingRef = useRef<HTMLHeadingElement>(null)
@@ -1059,6 +1064,8 @@ export default function ReviewPage({ params }: { params: { id: string } }) {
       const counted = !!me && isCapturedShow(me)
       setRecordFinish({ status: 'ready', count: record.count, isLatest: counted && record.lastShow?.id === performance.id, added: counted && !wasCounted })
       setHeldMilestone(milestoneHeldBy(data, performance.id))
+      setFirstCaptured(counted && record.count === 1)
+      setListedCount(data.filter(r => r.data_source === 'setlistfm_imported').length)
     }, () => setRecordFinish({ status: 'unavailable' }))
 
     // ── Optional after a confirmed save: never decides whether it saved ──
@@ -1313,8 +1320,14 @@ export default function ReviewPage({ params }: { params: { id: string } }) {
     // Each says only what the record shows: shows and songs captured in
     // Setlistr, never that the artist hadn't played them before.
     // None (or not loaded): no moment line.
+    // The first show captured: every room and song is new to the record, so
+    // instead the artist's setlist.fm listings, when there are any, are
+    // acknowledged apart from it (not counted).
+    const recordKnown = recordFinish.status !== 'loading'
     let moment: { label: string; detail: string } | null = null
-    if (intelligence) {
+    if (firstCaptured) {
+      if (listedCount > 0) moment = { label: 'Your listed history', detail: `${listedCount} ${listedCount === 1 ? 'show' : 'shows'} listed on setlist.fm ${listedCount === 1 ? 'stays' : 'stay'} in History, separate from the shows you capture.` }
+    } else if (intelligence) {
       const v = intelligence.venueVisits
       if (heldMilestone) moment = { label: 'Milestone', detail: `Show ${heldMilestone} on your record` }
       else if (v === 1) moment = { label: 'New room', detail: 'Your first show here captured in Setlistr.' }
@@ -1338,9 +1351,12 @@ export default function ReviewPage({ params }: { params: { id: string } }) {
           <div style={{ maxWidth: 560, margin: '0 auto' }}>
             {/* ── The show ── */}
             <div className="cer-head" style={{ paddingTop: photoUrl ? 190 : 56, paddingBottom: 18 }}>
-              <p style={{ display: 'flex', alignItems: 'center', gap: 9, fontSize: 12, fontWeight: 800, letterSpacing: '0.16em', textTransform: 'uppercase', color: 'var(--sl-gold-text)', margin: '0 0 10px' }}>
+              {/* The first show captured leads with that; every other show with "Show complete". */}
+              <p style={firstCaptured
+                ? { display: 'flex', alignItems: 'center', gap: 9, fontSize: 18, fontWeight: 700, letterSpacing: '-0.01em', lineHeight: 1.3, color: 'var(--sl-gold-text)', margin: '0 0 10px', animation: 'cerIn 0.25s ease-out both' }
+                : { display: 'flex', alignItems: 'center', gap: 9, fontSize: 12, fontWeight: 800, letterSpacing: '0.16em', textTransform: 'uppercase', color: 'var(--sl-gold-text)', margin: '0 0 10px' }}>
                 <span ref={pipRef} aria-hidden="true" style={{ width: 10, height: 10, borderRadius: '50%', flexShrink: 0, background: ORB_GOLD, opacity: orbLanded ? 1 : 0, transition: 'opacity 0.2s ease' }} />
-                Show complete
+                {firstCaptured ? 'Your first show captured in Setlistr.' : 'Show complete'}
               </p>
               <h1 ref={venueHeadingRef} style={{ fontSize: 38, fontWeight: 800, color: C.text, margin: '0 0 8px', letterSpacing: '-0.035em', lineHeight: 1.04, textWrap: 'balance' as any, overflowWrap: 'anywhere' }}>
                 {performance?.venue_name}
@@ -1378,13 +1394,13 @@ export default function ReviewPage({ params }: { params: { id: string } }) {
 
             {/* ── One moment, and the record ── */}
             <div style={{ marginTop: 24 }}>
-              {(intelligenceState === 'loading' || intelligenceState === 'idle') && (
+              {(!recordKnown || (!firstCaptured && (intelligenceState === 'loading' || intelligenceState === 'idle'))) && (
                 <div aria-busy="true" style={{ marginBottom: 16 }}>
                   <Skeleton h={13} w="28%" r={4} />
                   <Skeleton h={18} w="62%" r={5} mt={8} />
                 </div>
               )}
-              {intelligenceState === 'ok' && moment && (
+              {recordKnown && moment && (firstCaptured || intelligenceState === 'ok') && (
                 <div style={{ marginBottom: 16 }}>
                   <p style={{ fontSize: 14, fontWeight: 600, color: 'var(--sl-gold-text)', margin: 0 }}>{moment.label}</p>
                   <p style={{ fontSize: 18, fontWeight: 500, color: C.text, margin: '3px 0 0', letterSpacing: '-0.01em', lineHeight: 1.3, overflowWrap: 'anywhere' }}>{moment.detail}</p>
