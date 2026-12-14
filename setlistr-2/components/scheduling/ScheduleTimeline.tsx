@@ -6,6 +6,7 @@ import { isShowUpcoming, compareScheduled, showLocalDate, zonedToday } from '@/l
 import { ScheduleForm, ShowActionsMenu, useShowActions, showWhen, type ScheduledShow } from './UpcomingShows'
 import { TIMELINE_CSS } from './timelineStyles'
 import { capturerText, type ActiveCapture } from './TonightShows'
+import { startEligibility } from '@/lib/tonightShows'
 import { ImportNotice } from './import/ImportNotice'
 
 // The Schedule timeline (docs/schedule-timeline-plan.md; approved prototype).
@@ -134,6 +135,9 @@ export function ScheduleTimeline({ artistId, artistName, canManage, importId }: 
   else {
     const w = when(next), by = addedByOf(next)
     const isFuture = next.scheduled_at ? new Date(next.scheduled_at).getTime() > Date.now() : (showLocalDate(next) || '') > zonedToday(new Date(), next.timezone)
+    // Start only inside the booking's start window (the Tonight row's rule);
+    // a booking days ahead can't be started early as tonight's show.
+    const window = startEligibility(next, new Date())
     nextBlock = (
       <section className="tl-next" aria-label="Next show">
         <div className="tl-grow">
@@ -145,11 +149,13 @@ export function ScheduleTimeline({ artistId, artistName, canManage, importId }: 
         </div>
         {canManage && (
           <div className="tl-next-acts">
-            {next.scheduled_at ? (
+            {next.scheduled_at ? (window.ok ? (
               <button type="button" className="tl-primary" onClick={() => confirmAndStart(next)} disabled={starting === next.id} aria-busy={starting === next.id}>
                 {starting === next.id ? 'Starting…' : isFuture ? 'Start early' : 'Start Capture'}
               </button>
             ) : (
+              <span className="tl-sub">{window.reason === 'invalid_zone' ? 'Set the venue’s time zone (Edit show) to start it' : 'Start opens on the day of the show'}</span>
+            )) : (
               // A date-only booking needs a start time before capture can start.
               <button type="button" className="tl-primary tl-secondary" onClick={() => { setEditing(next); setFormOpen(true) }}>Add a start time</button>
             )}
