@@ -6,7 +6,7 @@ import { createClient } from '@/lib/supabase/client'
 import { zonedLocalTimeToUtc, utcToZonedParts, pickNextScheduled, relativeDayLabel, zonedToday, compareScheduled } from '@/lib/scheduleTime'
 import { getTimezoneOptions, labelForZone } from '@/lib/timezoneLabels'
 import tzLookup from 'tz-lookup'
-import { confirmWhenText } from '@/lib/tonightShows'
+import { confirmWhenText, startEligibility, startRefusalText } from '@/lib/tonightShows'
 import { logProductEvent, type ScheduledStartEntry, type ScheduledStartOutcome } from '@/lib/telemetry'
 import { previewWritesLocked } from '@/lib/previewWrites'
 
@@ -175,6 +175,10 @@ export function useShowActions({ artistName, onBeforeStart, onChanged, entry, ar
   function confirmAndStart(show: ScheduledShow) {
     // A date-only booking has no start time to start against yet.
     if (!show.scheduled_at) { setStartError(NEEDS_TIME_TO_START); return }
+    // Outside its start window a booking is never started as tonight's show
+    // (lib/tonightShows startEligibility; the start route checks it too).
+    const window = startEligibility(show, new Date())
+    if (!window.ok) { setStartError(startRefusalText(window)); return }
     const who = artistName ? `${artistName} — ` : ''
     const venue = show.venues?.name || 'this venue'
     // The show's own local date and time, with its zone:
@@ -233,6 +237,8 @@ export function UpcomingShows({ artistId, artistName, canManage, onBeforeStart }
 
   useEffect(() => { load() }, [load])
   const { starting, startError, confirmAndStart, handleCancel } = useShowActions({ artistName, onBeforeStart, onChanged: load })
+  const now = new Date()
+  const nextId = pickNextScheduled(shows, now).next?.id ?? null
 
   if (loading) {
     return (
@@ -279,9 +285,13 @@ export function UpcomingShows({ artistId, artistName, canManage, onBeforeStart }
         </div>
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-          {shows.map((show, i) => {
+          {shows.map(show => {
             const w = showWhen(show)
-            const isNext = i === 0
+            // "Next" is the next upcoming booking, never one whose date has
+            // passed (the list includes those, oldest first). Start is offered
+            // only inside a booking's start window — the Tonight row's rule.
+            const isNext = show.id === nextId
+            const window = startEligibility(show, now)
             const scheduledByOther = show.scheduled_by && show.scheduled_by !== show.created_by
             return (
               <div key={show.id} className="sched-card" style={{
@@ -310,9 +320,18 @@ export function UpcomingShows({ artistId, artistName, canManage, onBeforeStart }
                         Added by {show.scheduled_by_name || 'a teammate'}
                       </p>
                     )}
+                    {!window.ok && window.reason === 'overdue' && (
+                      <p style={{ fontSize: 12, color: C.secondary, margin: '6px 0 0', lineHeight: 1.45 }}>
+                        <strong style={{ color: C.text, fontWeight: 600 }}>Date passed · no capture linked.</strong> It can’t be started as tonight’s show.
+                        {canManage && <> To record this date, upload a recording or add the setlist from <a href="/app/show/new" style={{ color: C.gold, fontWeight: 700 }}>New show</a>, or cancel the booking.</>}
+                      </p>
+                    )}
+                    {isNext && canManage && show.scheduled_at && !window.ok && window.reason === 'not_yet' && (
+                      <p style={{ fontSize: 12, color: C.muted, margin: '6px 0 0' }}>Start opens on the day of the show.</p>
+                    )}
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-                    {isNext && canManage && show.scheduled_at && (() => {
+                    {window.ok && canManage && show.scheduled_at && (() => {
                       const isFuture = new Date(show.scheduled_at).getTime() > Date.now()
                       return (
                         <button onClick={() => confirmAndStart(show)} disabled={starting === show.id} style={{

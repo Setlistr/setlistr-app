@@ -1,0 +1,25 @@
+# 0030_start_window: applied to production
+
+- **Project:** lelimetbogycrdnfxjok ("Setlistr's Project")
+- **Applied:** 2026-12-14 14:16:45 UTC, as `postgres`, through the Supabase Management API query endpoint. It was sent once and ran as one `BEGIN … COMMIT` transaction, which committed (sent 14:16:45.136Z, answered 14:16:45.962Z, HTTP 201).
+- **File:** `0030_start_window.sql`, SHA-256 `b022e1356903467162bac4998861e54249c6be8c4087f12e2dec1c551d56c52d`. It is byte-identical to `supabase/proposals/0030_start_window.sql` at `main` `ed574a60bb3c278cd94ede7e1174ccac4aa79f74` (the #33 merge), the reviewed file.
+- **Only this file was applied.** No `supabase db push` or `migration up` was used. The held catalogue migration 0029 was not applied.
+- **Before applying (read-only, `0030_start_window.preflight.sql` steps 1–6, same session):** every result matched the production results recorded on 2026-12-12.
+  - one `start_scheduled_show`;
+  - the installed text md5 was `d339aa2c273952a0d643c2e8cfa1ac99` (0028);
+  - owner `postgres`, SECURITY DEFINER, `search_path=""`, result type unchanged;
+  - proacl `{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}`;
+  - `can_write_for` and both start guards unchanged and enabled;
+  - time zone list present;
+  - PostgreSQL 17.6;
+  - no `supabase_migrations` history table.
+- **After applying (read-only, step 7 plus steps 1–4 again):** every check matched.
+  - `start_scheduled_show(uuid)` md5 is `256fcd6941acbc585777075edc96c5b3`, still one function;
+  - owner `postgres`, SECURITY DEFINER, `search_path=""`, plpgsql, volatile, result type `TABLE(performance_id uuid, already_started boolean)`;
+  - proacl unchanged at `{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}`: anon false, authenticated true, service_role true, PUBLIC false;
+  - `can_write_for` `6cd2b0b2884af8505d2e2eafde8ae585`;
+  - `shows_enforce_schedule_start_guard` `9c8af57365ff8ba965c84b6cb87027d0` and `performances_reject_scheduled_bypass` `7fdad448b139e1fbbd683e9e6ed8707e`, both enabled;
+  - still no history table.
+- **No table rows were read or written.** No production booking or start was made to test it.
+- **Do not run again.** Production has no `supabase_migrations` history table, so this file is the record. A second run would stop at its own safety step ("start_scheduled_show differs from 0028").
+- **Down migration:** `supabase/proposals/0030_start_window.down.sql`, SHA-256 `d44604776e9a5d1da27beee3e2ec50043eae2d022ea852242c84d4f53c3e8c47`. It restores the 0028 text and checks md5 `d339aa2c273952a0d643c2e8cfa1ac99`. Order and compatibility are in `supabase/proposals/0030_start_window.RELEASE.md`.
