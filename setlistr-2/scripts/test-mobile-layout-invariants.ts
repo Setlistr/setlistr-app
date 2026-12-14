@@ -99,9 +99,9 @@ function read(rel: string): string {
   check('Root layout: pinch zoom is not capped', !/maximumScale\s*:/.test(read('app/layout.tsx')))
   check('Dashboard: record query selects only columns it uses (no captured_by_name/photo_url)', !/captured_by_name|photo_url/.test(dashboard))
   check('Dashboard: a failed load lands on the error state (try/catch around the load, fetch failures handled)', dashboard.includes('try { await loadInner() } catch') && dashboard.includes('setEstimatesUnavailable('))
-  check('Dashboard: the counting rule (imported shows listed in History, not counted) is available behind a named, expandable control', dashboard.includes('imported from setlist.fm') && dashboard.includes('and not counted.') && dashboard.includes('aria-label="How the record is counted"') && dashboard.includes('aria-expanded={countInfoOpen}') && dashboard.includes('aria-controls="record-count-info"'))
+  check('Dashboard: the counting rule (imported shows listed in History, not counted) is available behind a named, expandable control', dashboard.includes('Shows recorded in Setlistr. Listings imported from setlist.fm are shown separately.') && dashboard.includes('aria-label="How the record is counted"') && dashboard.includes('aria-expanded={countInfoOpen}') && dashboard.includes('aria-controls="record-count-info"'))
   const history = read('app/app/history/page.tsx')
-  check('History: scope unchanged (no data_source filter on the query) but the imported split is stated', !/\.neq\('data_source'/.test(history) && history.includes('on your live record') && history.includes('{importedCount} imported'))
+  check('History: scope unchanged (no data_source filter on the query) but the imported split is stated', !/\.neq\('data_source'/.test(history) && history.includes('on your live record') && history.includes('{importedCount} listed on setlist.fm'))
   const ctx = read('app/api/team/context-data/route.ts')
   check('context-data: a failed performances read returns an error, not an empty list', ctx.includes("if (perfsError)") && ctx.includes('status: 500'))
 
@@ -146,7 +146,7 @@ function read(rel: string): string {
   check('Filing Queue: renders show entries via the shared SubmissionEntryRow', filePage.includes('<SubmissionEntryRow'))
   check('Your Record: renders show entries via the same shared SubmissionEntryRow', historyPage.includes('<SubmissionEntryRow'))
   check('Filing Queue: computes a deadline per row via the dedicated, untouched pro-rules deadline()', filePage.includes('filingDeadlineLabel('))
-  check('Filing Queue: only ever shows the single most important next step, not the full list', filePage.includes('showOnly[0]') && !filePage.includes('missing.join('))
+  check('Filing Queue: only ever shows the single most important next step, not the full list', filePage.includes('showReadiness(perfFields, status, ctx.isDelegate)') && filePage.includes('readiness.shortStep') && !filePage.includes('missing.join('))
   check('Filing Queue: a comfortably-open deadline is filtered out before it ever reaches a row', filePage.includes('deadlineNeedsAttention('))
   check('Your Record: passes the $ estimate through to the shared row', historyPage.includes('estimate={est?.expected}'))
   check('Your Record: dot fill is restored to the original condition (Marked Submitted only, not Ready to Claim)', historyPage.includes("dotFilled={displayStatus.color === C.green}"))
@@ -163,7 +163,7 @@ function read(rel: string): string {
   check('SubmissionEntryRow: explicit queue/history variants; both lead with the venue, the queue states one next step', rowSrc.includes("variant: 'queue'") && rowSrc.includes("variant: 'history'") && filePage.includes('variant="queue"') && filePage.includes('task={step}') && historyPage.includes('variant="history"') && (rowSrc.match(/>\{venueName\}<\/span>/g) || []).length === 2)
   check('SubmissionEntryRow: the whole row is the one control — no nested buttons or links inside it', (() => { const row = rowSrc.slice(rowSrc.indexOf('export function SubmissionEntryRow('), rowSrc.indexOf('export function SubmissionRowsSkeleton(')); return (row.match(/<button/g) || []).length === 1 && !/<a[\s>]/.test(row) })())
   check('Filing Queue actions read "Review the setlist" / "Open the claim sheet" (destinations unchanged)', read('lib/filing-status.ts').includes("label: 'Review the setlist'") && read('lib/filing-status.ts').includes("label: 'Open the claim sheet'"))
-  check('Ready state reads "Ready to submit" on both screens (same filing.state === ready)', filePage.includes("if (status.state === 'ready') return 'Ready to submit'") && historyPage.includes("label: 'Ready to submit'") && !historyPage.includes('Ready to Claim'))
+  check('Ready state reads "Ready to submit" on both screens (same filing.state === ready)', filePage.includes("status.state === 'ready' ? 'Ready to submit'") && historyPage.includes("label: 'Ready to submit'") && !historyPage.includes('Ready to Claim'))
   check('Your Record: Marked Submitted keeps green text with the filled gold dot', historyPage.includes("label: 'Marked Submitted', color: C.green") && historyPage.includes('dotFilled={displayStatus.color === C.green}'))
   check('SubmissionEntryRow: dot color is fixed gold, independent of the status text color prop', read('components/ui/StatusLabel.tsx').includes("border: '1.5px solid var(--sl-accent)'") && rowSrc.includes('<StatusLabel') && !/dotFilled \? statusTextColor/.test(rowSrc))
 }
@@ -189,7 +189,7 @@ function read(rel: string): string {
 
   check('Your Record: muted/secondary tokens match Filing Queue\'s (contrast + cross-page consistency)', historyPage.includes("secondary: 'var(--sl-text-2)', muted: 'var(--sl-text-3)'") && read('app/app/file/page.tsx').includes("secondary: 'var(--sl-text-2)', muted: 'var(--sl-text-3)'"))
 
-  check('Filing Queue: "setlist not yet reviewed" reads once, as the step "Review the setlist"', filePage.includes("showOnly[0] === 'setlist not yet reviewed'") && filePage.includes("return 'Review the setlist'"))
+  check('Filing Queue: "setlist not yet reviewed" reads once, as the step "Review the setlist"', filePage.includes('readiness.shortStep') && read('lib/filing-status.ts').includes("kind: 'review', label: 'Needs review', step: 'Review the setlist', shortStep: 'Review the setlist'"))
 
   check('Your Record: delete is behind Edit, offered only to write-capable accounts (not Viewers), and rendered beside the row, not inside it', historyPage.includes('const { canWrite } = useWorkspaceRole()') && historyPage.includes('{canWrite && performances.length > 0 && (') && historyPage.includes('{editing && canWrite && (') && historyPage.includes('handleDeleteTap(e, perf.id)'))
   check('Your Record: delete keeps its tap-to-arm confirmation and the undo banner', historyPage.includes("isPendingDel ? 'Delete?' : '✕'") && historyPage.includes('undoDelete') && historyPage.includes('/delete/undo'))
