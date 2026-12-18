@@ -1323,11 +1323,26 @@ export default function ReviewPage({ params }: { params: { id: string } }) {
     const unidentifiedCount = confirmedSongs.filter(s => s.source === 'unidentified').length
     const verifiedSongs = songCount - unidentifiedCount
 
-    // One observation, only on a milestone: the milestone this show holds on
-    // the record (its place in show-date order, from the record read after the
-    // save). Every other show has none; the record itself is one link below.
+    // One moment, the first that applies of the ones the app already finds: a
+    // milestone this show holds on the record; on the first show captured, the
+    // artist's setlist.fm listings acknowledged apart (never counted); then a
+    // new room, songs first captured in Setlistr, back again. Each says only
+    // what the record shows. None (or not loaded): no moment line. The record
+    // itself is one link below; no count line or progression here.
     const recordKnown = recordFinish.status !== 'loading'
-    const moment = heldMilestone ? { label: 'Milestone', detail: `Show ${heldMilestone} on your record` } : null
+    let moment: { label: string; detail: string } | null = null
+    if (heldMilestone) moment = { label: 'Milestone', detail: `Show ${heldMilestone} on your record` }
+    else if (firstCaptured) {
+      if (listedCount > 0) moment = { label: 'Your listed history', detail: `${listedCount} ${listedCount === 1 ? 'show' : 'shows'} listed on setlist.fm ${listedCount === 1 ? 'stays' : 'stay'} in History, separate from the shows you capture.` }
+    } else if (intelligence) {
+      const v = intelligence.venueVisits
+      if (v === 1) moment = { label: 'New room', detail: 'Your first show here captured in Setlistr.' }
+      else if (intelligence.songDebuts.length > 0) moment = { label: 'First captured in Setlistr', detail: intelligence.songDebuts.join(', ') }
+      else if (v > 1) moment = { label: 'Back again', detail: `${ordinal(v)} show at ${performance?.venue_name}` }
+    }
+    // The moments read after the save are pending until they answer (a failed
+    // read just leaves no moment).
+    const momentPending = !recordKnown || (!heldMilestone && !firstCaptured && (intelligenceState === 'loading' || intelligenceState === 'idle'))
     const recordLabel = recordFinish.status === 'ready'
       ? `${recordFinish.count} ${recordFinish.count === 1 ? 'show' : 'shows'} on ${actingAsArtistId && performance?.artist_name ? (/s$/i.test(performance.artist_name) ? `${performance.artist_name}’` : `${performance.artist_name}’s`) : 'your'} record`
       : actingAsArtistId ? 'The record' : 'Your record'
@@ -1359,7 +1374,7 @@ export default function ReviewPage({ params }: { params: { id: string } }) {
         <PageFrame style={{ position: 'relative', zIndex: 1 }}>
           <div style={{ maxWidth: 560, margin: '0 auto' }}>
             {/* ── The show ── */}
-            <div className="cer-head" style={{ paddingTop: photoUrl ? 190 : 48, paddingBottom: 14 }}>
+            <div className="cer-head" style={{ paddingTop: photoUrl ? 190 : 44, paddingBottom: 8 }}>
               {/* Without a photo: a short gold rule over the day, the venue and
                   the city; nothing asks for a photo. */}
               {!photoUrl && <span aria-hidden="true" style={{ display: 'block', width: 44, height: 2, background: 'var(--sl-gold)', margin: '0 0 16px' }} />}
@@ -1401,29 +1416,29 @@ export default function ReviewPage({ params }: { params: { id: string } }) {
               )}
             </div>
 
-            {/* ── One observation, on a milestone only ── */}
-            {!recordKnown && (
-              <div aria-busy="true" style={{ marginTop: 20 }}>
+            {/* ── One moment ── */}
+            {momentPending && (
+              <div aria-busy="true" style={{ marginTop: 14 }}>
                 <Skeleton h={13} w="28%" r={4} />
                 <Skeleton h={18} w="62%" r={5} mt={8} />
               </div>
             )}
-            {recordKnown && moment && (
-              <div style={{ marginTop: 20 }}>
+            {recordKnown && moment && (heldMilestone || firstCaptured || intelligenceState === 'ok') && (
+              <div style={{ marginTop: 14 }}>
                 <p style={{ fontSize: 14, fontWeight: 600, color: 'var(--sl-gold-text)', margin: 0 }}>{moment.label}</p>
                 <p style={{ fontSize: 18, fontWeight: 500, color: C.text, margin: '3px 0 0', letterSpacing: '-0.01em', lineHeight: 1.3, overflowWrap: 'anywhere' }}>{moment.detail}</p>
               </div>
             )}
-            <div style={{ height: 18 }} />
+            <div style={{ height: 12 }} />
 
             {/* ── The full saved setlist ── */}
-            <div style={{ marginTop: 6 }}>
+            <div>
               <ol aria-label="Setlist" style={{ listStyle: 'none', margin: 0, padding: 0 }}>
                 {confirmedSongs.map((s, i) => (
                   <li key={s.id} style={{ display: 'flex', alignItems: 'baseline', gap: 14, padding: '10px 0', borderTop: i ? '1px solid var(--sl-line)' : 'none' }}>
                     <span style={{ fontSize: 12.5, color: C.muted, minWidth: 20, textAlign: 'right', fontFamily: '"DM Mono", monospace', flexShrink: 0 }}>{i + 1}</span>
                     {s.source === 'unidentified'
-                      ? <span style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 16.5, fontWeight: 600, color: 'var(--sl-warn)' }}><AlertCircle size={15} aria-hidden="true" />Unidentified</span>
+                      ? <span style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 16.5, fontWeight: 500, color: C.muted }}><AlertCircle size={14} aria-hidden="true" style={{ flexShrink: 0 }} />Unidentified</span>
                       : <span style={{ fontSize: 16.5, fontWeight: 450, color: C.text, lineHeight: 1.3, overflowWrap: 'anywhere' }}>{s.title}</span>}
                   </li>
                 ))}
