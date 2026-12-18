@@ -96,6 +96,8 @@ type Song = {
   isrc?: string; composer?: string; publisher?: string
   reviewState?: 'clean' | 'needs_review'
   was_planned?: boolean
+  // Stored as unidentified, and named by a person in a saved Review (see load).
+  named?: boolean
   // Confusion-matrix tracking (in-place, no delete/reinsert on save)
   origTitle?: string; origArtist?: string            // detected values, for the "was …" note
   isModified?: boolean; isRemoved?: boolean; isNew?: boolean
@@ -277,7 +279,7 @@ function songFacts(song: Song): { chip: 'Detected' | 'Added'; source: string } {
   const source = auto ? 'Recognised during the show'
     : plannedPlayed ? 'Marked played from your planned setlist'
     : song.isNew ? 'Added by you in Review'
-    : song.isModified && song.origTitle === 'Unknown Song' ? 'Named by you in Review'
+    : song.named || (song.isModified && song.origTitle === 'Unknown Song') ? 'Named by you in Review'
     : 'Added during the show'
   return { chip: auto ? 'Detected' : 'Added', source: song.isModified && !song.isNew && auto ? `${source} · edited` : source }
 }
@@ -685,13 +687,22 @@ export default function ReviewPage({ params }: { params: { id: string } }) {
         if (songsErr) { setSongsError(true); setLoading(false); return }
         if (songData && songData.length > 0) {
           setSongs(songData.filter(s => !s.artist_removed).map(s => {
-            const isUnidentified = s.source === 'unidentified' || !s.title
+            // An entry recognition left unidentified keeps that source when a
+            // person names it: Review's save writes the title with
+            // artist_modified, and never relabels where it came from. A stored
+            // name loads as named, even if a later step of that save failed (the
+            // show then stays unfinished, and VERIFIED still needs a confirmed
+            // save). A title nobody entered in Review still asks to be named.
+            const named = s.source === 'unidentified' && !!s.title && s.title.toLowerCase() !== 'unknown song'
+              && s.artist_modified === true
+            const isUnidentified = (s.source === 'unidentified' && !named) || !s.title
             const isPlanned = s.source === 'planned'
             const n = normalizeSong({ title: s.title || 'Unknown Song', artist: s.artist || '' })
             return {
               id: s.id || String(s.position),
               title: n.title, artist: n.artist, position: s.position,
-              source: isUnidentified ? 'unidentified' : (s.source || 'recognized'),
+              source: isUnidentified ? 'unidentified' : named ? 'manual' : (s.source || 'recognized'),
+              named,
               recognition_decision_id: null,
               isrc: s.isrc || '', composer: s.composer || '', publisher: s.publisher || '',
               reviewState: (isUnidentified ? 'needs_review' : 'clean') as 'clean' | 'needs_review',
