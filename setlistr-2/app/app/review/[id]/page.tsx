@@ -23,7 +23,6 @@ import RoyaltyMomentCard from '@/components/share-cards/RoyaltyMomentCard'
 import { NightCard, MilestoneCard } from '@/components/share-cards/RecordCards'
 import { exportShareCard, type ShareFormat } from '@/lib/share-card-export'
 import { countAt, capturedLabel, type FlowSource } from '@/lib/ceremony-display'
-import { ESTIMATE_DISCLAIMER, ESTIMATE_UNIT, formatEstimate } from '@/lib/estimate-copy'
 import { PageFrame } from '@/components/ui/PageFrame'
 import { LoadError } from '@/components/ui/LoadError'
 import { Skeleton } from '@/components/ui/Skeleton'
@@ -1622,13 +1621,12 @@ export default function ReviewPage({ params }: { params: { id: string } }) {
               <ChevronRight size={20} aria-hidden="true" style={{ color: 'var(--sl-text-4)', flexShrink: 0 }} />
             </button>
 
-            {/* The claim sheet: one quiet row with tonight's estimate and its disclaimer. */}
+            {/* The claim sheet: one quiet row. Estimates live in Submissions, not here. */}
             {(() => {
               const body = (
                 <>
                   <span style={{ flex: 1, minWidth: 0 }}>
                     <span style={{ display: 'block', fontSize: 16, fontWeight: 600, color: C.text }}>Claim sheet</span>
-                    <span style={{ display: 'block', fontSize: 13.5, color: C.secondary, marginTop: 3, lineHeight: 1.4 }}>Tonight’s estimate {formatEstimate(estimate.expected)} {ESTIMATE_UNIT} {ESTIMATE_DISCLAIMER}</span>
                   </span>
                   {canWrite && <ChevronRight size={20} aria-hidden="true" style={{ color: 'var(--sl-text-4)', flexShrink: 0 }} />}
                 </>
