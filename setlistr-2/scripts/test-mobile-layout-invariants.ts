@@ -70,7 +70,7 @@ function read(rel: string): string {
   const dashboard = read('app/app/dashboard/page.tsx')
   check('Dashboard: dedicated Filing Queue nav button removed', !dashboard.includes("router.push('/app/file')") || !dashboard.includes('Filing queue</span>'))
   check('Dashboard: unused ClipboardList import removed', !dashboard.includes('ClipboardList'))
-  check('Dashboard: the "Not yet marked submitted" ledger row routes to the Filing Queue, not history', /router\.push\('\/app\/file'\)[\s\S]{0,400}Not yet marked submitted/.test(dashboard))
+  check('Dashboard: no filing or estimate rows on Home (filing lives in Submissions, reached from the tab bar)', !dashboard.includes('Filing and royalties') && !dashboard.includes('Estimated royalties') && !dashboard.includes('marked submitted'))
 }
 
 // ── Direction B frame: the shell owns page height and safe areas; one
@@ -82,7 +82,7 @@ function read(rel: string): string {
     check(`${rel}: no bare 100svh page minimum inside the shell (forced a scroll of header + nav height)`, !read(rel).includes("minHeight: '100svh'"))
   }
   const dashboard = read('app/app/dashboard/page.tsx')
-  check('Dashboard: hero, milestone, submitted and last show all come from summarizeRecord()', dashboard.includes('summarizeRecord(performances)') && dashboard.includes('record.count') && dashboard.includes('<NextMilestoneRow count={record.count} />') && dashboard.includes('record.submitted') && dashboard.includes('record.lastShow'))
+  check('Dashboard: the record row, milestone and latest show all come from summarizeRecord()', dashboard.includes('summarizeRecord(performances)') && dashboard.includes('record.count') && dashboard.includes('milestoneFor(record.count)') && dashboard.includes('record.lastShow'))
   // One milestone component for the dashboard and the post-save celebration:
   // dots from milestoneFor(), the celebration's step only when the save added a counted show.
   const nextMilestone = read('components/record/NextMilestone.tsx'), recordFinish = read('components/record/RecordFinish.tsx'), reviewSrc = read('app/app/review/[id]/page.tsx')
@@ -99,7 +99,7 @@ function read(rel: string): string {
   check('Root layout: pinch zoom is not capped', !/maximumScale\s*:/.test(read('app/layout.tsx')))
   check('Dashboard: record query selects only columns it uses (no captured_by_name/photo_url)', !/captured_by_name|photo_url/.test(dashboard))
   check('Dashboard: a failed load lands on the error state (try/catch around the load, fetch failures handled)', dashboard.includes('try { await loadInner() } catch') && dashboard.includes('setEstimatesUnavailable('))
-  check('Dashboard: the counting rule (imported shows listed in History, not counted) is available behind a named, expandable control', dashboard.includes('Shows recorded in Setlistr. Listings imported from setlist.fm are shown separately.') && dashboard.includes('aria-label="How the record is counted"') && dashboard.includes('aria-expanded={countInfoOpen}') && dashboard.includes('aria-controls="record-count-info"'))
+  check('Dashboard: the counting rule (imported shows listed in History, not counted) is stated on the listings row', dashboard.includes('listed history, not counted') && dashboard.includes('href="/app/history"'))
   const history = read('app/app/history/page.tsx')
   check('History: scope unchanged (no data_source filter on the query) but the imported split is stated', !/\.neq\('data_source'/.test(history) && history.includes('on your live record') && history.includes('{importedCount} listed on setlist.fm'))
   const ctx = read('app/api/team/context-data/route.ts')
@@ -233,10 +233,10 @@ function read(rel: string): string {
   check("My Songs venue list uses Career's performance statuses (shared CAREER_SHOW_STATUSES), not 'completed' alone", mySongs.includes(".in('status', CAREER_SHOW_STATUSES)") && !mySongs.includes(".eq('status', 'completed')") && statsSrc.includes(".in('status', CAREER_SHOW_STATUSES)") && statsSrc.includes('CAREER_SHOW_STATUSES.includes(p.status)'))
   check('notion-sync counts only the transition into complete (previous status required)', read('app/api/notion-sync/route.ts').includes('if (isPerformanceCompletion(payload)) {'))
   check('Save messages are plain and accurate (no "Nothing was marked complete"); a reference names the failed operation', !/Nothing was marked complete/.test(review) && review.includes('Only part of the setlist was saved') && review.includes('The connection dropped before the save could be confirmed') && review.includes('ref: `Reference: ${op}'))
-  check('Celebration: shared frame, shared estimate wording, the claim sheet opens only where the role can write', review.includes('<PageFrame style=') && review.includes('{ESTIMATE_DISCLAIMER}') && review.includes('aria-label="Open the claim sheet"') && review.includes('return canWrite') && review.includes("<button onClick={() => router.push(`/app/submit/${params.id}`)}"))
+  check('Celebration: shared frame, no estimate on the Recap (Submissions has it), the claim sheet opens only where the role can write', review.includes('<PageFrame style=') && !review.includes('Tonight’s estimate') && review.includes('aria-label="Open the claim sheet"') && review.includes('return canWrite') && review.includes("<button onClick={() => router.push(`/app/submit/${params.id}`)}"))
   check('Celebration: no unsupported first-live claims; ordinals are real', !/first time played live/i.test(review) && !/FIRST TIME PLAYED LIVE|LIVE DEBUT/.test(debutCard) && review.includes('First captured in Setlistr') && !review.includes('First appearance on your record') && review.includes('function ordinal('))
   check('Celebration: opens straight after save at the top; reduced motion shows everything at once', review.includes('setSeqPhase(7); setShowComplete(true)') && review.includes("window.scrollTo({ top: 0") && review.includes('@media (prefers-reduced-motion: reduce)') && review.includes("matchMedia('(prefers-reduced-motion: reduce)').matches) { setCount(target); return }"))
-  check('Celebration: optional intelligence has loading and failed states (never an endless loader)', review.includes("setIntelligenceState('failed')") && review.includes("recordKnown && moment && (firstCaptured || intelligenceState === 'ok')") && review.includes("{ status: 'unavailable' }"))
+  check('Celebration: optional intelligence has loading and failed states (never an endless loader)', review.includes("setIntelligenceState('failed')") && review.includes("recordKnown && moment && (heldMilestone || firstCaptured || intelligenceState === 'ok')") && review.includes("{ status: 'unavailable' }"))
 }
 
 console.log(`\n${pass} passed, ${fail} failed`)

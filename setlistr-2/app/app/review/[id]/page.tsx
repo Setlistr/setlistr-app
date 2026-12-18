@@ -23,15 +23,15 @@ import RoyaltyMomentCard from '@/components/share-cards/RoyaltyMomentCard'
 import { NightCard, MilestoneCard } from '@/components/share-cards/RecordCards'
 import { exportShareCard, type ShareFormat } from '@/lib/share-card-export'
 import { countAt, capturedLabel, type FlowSource } from '@/lib/ceremony-display'
-import { ESTIMATE_DISCLAIMER, ESTIMATE_UNIT, formatEstimate } from '@/lib/estimate-copy'
 import { PageFrame } from '@/components/ui/PageFrame'
 import { LoadError } from '@/components/ui/LoadError'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { useWorkspaceRole } from '@/components/layout/WorkspaceRole'
-import { RecordFinish, ORB_GOLD, type RecordFinishData } from '@/components/record/RecordFinish'
+import { ORB_GOLD, type RecordFinishData } from '@/components/record/RecordFinish'
 import { isCapturedShow } from '@/lib/performance-status'
 import { summarizeRecord, milestoneHeldBy } from '@/lib/record-summary'
 import { showDay } from '@/lib/show-date'
+import { isNamedEntry, isUnresolvedEntry } from '@/lib/setlist-entries'
 
 const C = {
   bg: 'var(--sl-bg)', card: 'var(--sl-surface)', cardGrad: 'var(--sl-card-bg)', cardHover: 'var(--sl-surface-2)',
@@ -409,7 +409,6 @@ export default function ReviewPage({ params }: { params: { id: string } }) {
   const [computedShowNumber, setComputedShowNumber] = useState<number | null>(null)
   // The record counter shown after the save, counted as the dashboard counts.
   const [recordFinish, setRecordFinish] = useState<RecordFinishData>({ status: 'loading' })
-  const [orbLanded, setOrbLanded] = useState(false)
   // The milestone this show holds on the artist's record (5, 10, 25, 50…), if
   // any: earned by the show's place in show-date order, not by this save.
   const [heldMilestone, setHeldMilestone] = useState<number | null>(null)
@@ -420,8 +419,8 @@ export default function ReviewPage({ params }: { params: { id: string } }) {
   const [listedCount, setListedCount] = useState(0)
   const [shareFormat, setShareFormat] = useState<ShareFormat>('story')
   const [shareState, setShareState] = useState<'idle' | 'working' | 'failed'>('idle')
-  const venueHeadingRef = useRef<HTMLHeadingElement>(null)
-  const pipRef = useRef<HTMLSpanElement>(null)
+  // The recap's share card opens on request (SHARE), not by default.
+  const [shareOpen, setShareOpen] = useState(false)
   const [activeCardIndex, setActiveCardIndex] = useState(0)
   const [newTitle, setNewTitle]         = useState('')
   const [newArtist, setNewArtist]       = useState('')
@@ -694,15 +693,12 @@ export default function ReviewPage({ params }: { params: { id: string } }) {
         if (songsErr) { setSongsError(true); setLoading(false); return }
         if (songData && songData.length > 0) {
           setSongs(songData.filter(s => !s.artist_removed).map(s => {
-            // An entry recognition left unidentified keeps that source when a
-            // person names it: Review's save writes the title with
-            // artist_modified, and never relabels where it came from. A stored
-            // name loads as named, even if a later step of that save failed (the
-            // show then stays unfinished, and VERIFIED still needs a confirmed
-            // save). A title nobody entered in Review still asks to be named.
-            const named = s.source === 'unidentified' && !!s.title && s.title.toLowerCase() !== 'unknown song'
-              && s.artist_modified === true
-            const isUnidentified = (s.source === 'unidentified' && !named) || !s.title
+            // The shared rule (lib/setlist-entries.ts): a stored name loads as
+            // named, even if a later step of that save failed (the show then
+            // stays unfinished, and VERIFIED still needs a confirmed save). A
+            // title nobody entered in Review still asks to be named.
+            const named = isNamedEntry(s)
+            const isUnidentified = isUnresolvedEntry(s)
             const isPlanned = s.source === 'planned'
             const n = normalizeSong({ title: s.title || 'Unknown Song', artist: s.artist || '' })
             return {
@@ -1326,26 +1322,42 @@ export default function ReviewPage({ params }: { params: { id: string } }) {
     const unidentifiedCount = confirmedSongs.filter(s => s.source === 'unidentified').length
     const verifiedSongs = songCount - unidentifiedCount
 
-    // One moment, the first that applies of the ones the app already finds:
-    // a milestone, a new room, songs first captured in Setlistr, back again.
-    // Each says only what the record shows: shows and songs captured in
-    // Setlistr, never that the artist hadn't played them before.
-    // None (or not loaded): no moment line.
-    // The first show captured: every room and song is new to the record, so
-    // instead the artist's setlist.fm listings, when there are any, are
-    // acknowledged apart from it (not counted).
+    // One moment, the first that applies of the ones the app already finds: a
+    // milestone this show holds on the record; on the first show captured, the
+    // artist's setlist.fm listings acknowledged apart (never counted); then a
+    // new room, songs first captured in Setlistr, back again. Each says only
+    // what the record shows. None (or not loaded): no moment line. The record
+    // itself is one link below; no count line or progression here.
     const recordKnown = recordFinish.status !== 'loading'
     let moment: { label: string; detail: string } | null = null
-    if (firstCaptured) {
+    if (heldMilestone) moment = { label: 'Milestone', detail: `Show ${heldMilestone} on your record` }
+    else if (firstCaptured) {
       if (listedCount > 0) moment = { label: 'Your listed history', detail: `${listedCount} ${listedCount === 1 ? 'show' : 'shows'} listed on setlist.fm ${listedCount === 1 ? 'stays' : 'stay'} in History, separate from the shows you capture.` }
     } else if (intelligence) {
       const v = intelligence.venueVisits
-      if (heldMilestone) moment = { label: 'Milestone', detail: `Show ${heldMilestone} on your record` }
-      else if (v === 1) moment = { label: 'New room', detail: 'Your first show here captured in Setlistr.' }
+      if (v === 1) moment = { label: 'New room', detail: 'Your first show here captured in Setlistr.' }
       else if (intelligence.songDebuts.length > 0) moment = { label: 'First captured in Setlistr', detail: intelligence.songDebuts.join(', ') }
       else if (v > 1) moment = { label: 'Back again', detail: `${ordinal(v)} show at ${performance?.venue_name}` }
     }
-    const meta = [performance?.city, showDate, durMins ? `${durMins} min` : null].filter(Boolean).join(' · ')
+    // The moments read after the save are pending until they answer (a failed
+    // read just leaves no moment).
+    const momentPending = !recordKnown || (!heldMilestone && !firstCaptured && (intelligenceState === 'loading' || intelligenceState === 'idle'))
+    const recordLabel = recordFinish.status === 'ready'
+      ? `${recordFinish.count} ${recordFinish.count === 1 ? 'show' : 'shows'} on ${actingAsArtistId && performance?.artist_name ? (/s$/i.test(performance.artist_name) ? `${performance.artist_name}’` : `${performance.artist_name}’s`) : 'your'} record`
+      : actingAsArtistId ? 'The record' : 'Your record'
+    // The show's day and city, said once, above the venue. The capture's
+    // running time stays in Review's header (it's capture time, not set length).
+    const dayCity = [theShowDate ? theShowDate.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' }) : null, performance?.city].filter(Boolean).join(' · ')
+    // EDIT SETLIST: back to Review with saving open again. The show is saved
+    // and complete now, so a further save is a re-save (as reopening a saved
+    // show is) and never steps the record count.
+    const editSetlist = () => {
+      setPerformance(p => p ? { ...p, status: PERFORMANCE_COMPLETE } : p)
+      setShowComplete(false); setSaved(false); setJustCompleted(false); setShareOpen(false)
+      window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior })
+    }
+    const capsLink: React.CSSProperties = { minHeight: 44, padding: 0, background: 'none', border: 'none', color: 'var(--sl-gold-text)', fontSize: 13, fontWeight: 800, letterSpacing: '0.08em', textTransform: 'uppercase', cursor: 'pointer', fontFamily: 'inherit' }
+    const outlineAction: React.CSSProperties = { flex: '1 1 140px', minHeight: 48, padding: '0 14px', background: 'transparent', border: '1px solid color-mix(in srgb, var(--sl-accent) 45%, transparent)', borderRadius: 14, color: 'var(--sl-gold-text)', fontSize: 13.5, fontWeight: 800, letterSpacing: '0.08em', textTransform: 'uppercase', cursor: 'pointer', fontFamily: 'inherit' }
 
     return (
       <div className="cer" style={{ minHeight: 'var(--sl-page-min-height, 100svh)', background: C.bg, fontFamily: '"DM Sans", system-ui, sans-serif', position: 'relative', overflow: 'hidden', animation: 'cerIn 0.2s ease-out both' }}>
@@ -1361,89 +1373,88 @@ export default function ReviewPage({ params }: { params: { id: string } }) {
         <PageFrame style={{ position: 'relative', zIndex: 1 }}>
           <div style={{ maxWidth: 560, margin: '0 auto' }}>
             {/* ── The show ── */}
-            <div className="cer-head" style={{ paddingTop: photoUrl ? 190 : 56, paddingBottom: 18 }}>
-              {/* The first show captured leads with that; every other show with "Show complete". */}
+            <div className="cer-head" style={{ paddingTop: photoUrl ? 190 : 44, paddingBottom: 8 }}>
+              {/* Without a photo: a short gold rule over the day, the venue and
+                  the city; nothing asks for a photo. */}
+              {!photoUrl && <span aria-hidden="true" style={{ display: 'block', width: 44, height: 2, background: 'var(--sl-gold)', margin: '0 0 16px' }} />}
+              {/* The first show captured leads with that; every other show with its day and city. */}
               <p style={firstCaptured
                 ? { display: 'flex', alignItems: 'center', gap: 9, fontSize: 18, fontWeight: 700, letterSpacing: '-0.01em', lineHeight: 1.3, color: 'var(--sl-gold-text)', margin: '0 0 10px', animation: 'cerIn 0.25s ease-out both' }
-                : { display: 'flex', alignItems: 'center', gap: 9, fontSize: 12, fontWeight: 800, letterSpacing: '0.16em', textTransform: 'uppercase', color: 'var(--sl-gold-text)', margin: '0 0 10px' }}>
-                <span ref={pipRef} aria-hidden="true" style={{ width: 10, height: 10, borderRadius: '50%', flexShrink: 0, background: ORB_GOLD, opacity: orbLanded ? 1 : 0, transition: 'opacity 0.2s ease' }} />
-                {firstCaptured ? 'Your first show captured in Setlistr.' : 'Show complete'}
+                : { display: 'flex', alignItems: 'center', gap: 9, fontSize: 12.5, fontWeight: 800, letterSpacing: '0.14em', textTransform: 'uppercase', color: 'var(--sl-gold-text)', margin: '0 0 10px', overflowWrap: 'anywhere' }}>
+                <span aria-hidden="true" style={{ width: 10, height: 10, borderRadius: '50%', flexShrink: 0, background: ORB_GOLD }} />
+                {firstCaptured ? 'Your first show captured in Setlistr.' : dayCity}
               </p>
-              <h1 ref={venueHeadingRef} style={{ fontSize: 38, fontWeight: 800, color: C.text, margin: '0 0 8px', letterSpacing: '-0.035em', lineHeight: 1.04, textWrap: 'balance' as any, overflowWrap: 'anywhere' }}>
+              <h1 style={{ fontSize: 38, fontWeight: 800, color: C.text, margin: firstCaptured ? '0 0 6px' : 0, letterSpacing: '-0.035em', lineHeight: 1.04, textWrap: 'balance' as any, overflowWrap: 'anywhere' }}>
                 {performance?.venue_name}
               </h1>
-              {meta && <p style={{ fontSize: 15, color: C.secondary, margin: 0 }}>{meta}</p>}
+              {firstCaptured && dayCity && <p style={{ fontSize: 15, color: C.secondary, margin: 0 }}>{dayCity}</p>}
             </div>
 
-            {/* ── Saved: one green confirmation; unidentified entries counted apart ── */}
-            <div role="status" style={{ display: 'flex', gap: 12, alignItems: 'flex-start', background: 'color-mix(in srgb, var(--sl-ok) 10%, transparent)', borderRadius: 14, padding: '14px 4px 14px 16px', boxShadow: 'inset 0 0 0 1px color-mix(in srgb, var(--sl-ok) 30%, transparent)' }}>
-              <svg className="cer-tick" width="20" height="20" viewBox="0 0 16 16" aria-hidden="true" style={{ flexShrink: 0, marginTop: 2, color: 'var(--sl-ok)' }}>
-                <circle cx="8" cy="8" r="7" fill="none" stroke="currentColor" strokeWidth="1.5" />
-                <path d="M4.9 8.3l2.1 2.1 4.2-4.6" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
-              </svg>
-              <div style={{ flex: 1, minWidth: 0 }}>
-                <p style={{ fontSize: 17.5, fontWeight: 700, color: C.text, margin: 0, lineHeight: 1.3 }}>
-                  {verifiedSongs > 0 ? `Saved. ${verifiedSongs} ${verifiedSongs === 1 ? 'song' : 'songs'} verified.` : 'Saved.'}
+            {/* ── Saved: verified songs, and unidentified entries counted apart ── */}
+            <div role="status">
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: 44 }}>
+                <span aria-hidden="true" style={{ width: 8, height: 8, borderRadius: '50%', background: 'var(--sl-ok)', flexShrink: 0 }} />
+                <p style={{ flex: 1, minWidth: 0, fontSize: 17, fontWeight: 600, color: C.text, margin: 0, lineHeight: 1.3 }}>
+                  {verifiedSongs > 0 ? `Saved · ${verifiedSongs} ${verifiedSongs === 1 ? 'song' : 'songs'} verified` : 'Saved'}
                 </p>
-                {unidentifiedCount > 0 && (
-                  <p style={{ display: 'flex', gap: 7, alignItems: 'flex-start', fontSize: 14.5, color: C.secondary, margin: '6px 0 0', lineHeight: 1.4 }}>
-                    <AlertCircle size={15} aria-hidden="true" style={{ color: 'var(--sl-warn)', flexShrink: 0, marginTop: 2 }} />
-                    {unidentifiedCount} unidentified {unidentifiedCount === 1 ? 'entry' : 'entries'} saved separately, not verified.
-                  </p>
-                )}
-                {aboutVerified && (
-                  <p id="about-verified" style={{ fontSize: 14, color: C.secondary, margin: '8px 0 0', lineHeight: 1.45 }}>
-                    Verified means you or an authorised teammate confirmed the song in Review and the show saved. A recognised or typed title on its own isn’t enough.
-                  </p>
-                )}
+                <button onClick={() => setAboutVerified(v => !v)} aria-label="What verified means" aria-expanded={aboutVerified} aria-controls="about-verified"
+                  style={{ width: 44, height: 44, marginRight: -12, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'none', border: 'none', color: C.muted, cursor: 'pointer', flexShrink: 0 }}>
+                  <Info size={17} />
+                </button>
               </div>
-              <button onClick={() => setAboutVerified(v => !v)} aria-label="What verified means" aria-expanded={aboutVerified} aria-controls="about-verified"
-                style={{ width: 44, height: 44, margin: '-12px 0 -12px 0', display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'none', border: 'none', color: C.muted, cursor: 'pointer', flexShrink: 0 }}>
-                <Info size={17} />
-              </button>
+              {unidentifiedCount > 0 && (
+                <p style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', columnGap: 14, fontSize: 15.5, margin: '0 0 0 16px', lineHeight: 1.35 }}>
+                  <span style={{ color: 'var(--sl-warn)', fontWeight: 600 }}>{unidentifiedCount} unidentified {unidentifiedCount === 1 ? 'entry' : 'entries'}</span>
+                  {canWrite && <button onClick={editSetlist} style={capsLink}>Edit setlist</button>}
+                </p>
+              )}
+              {aboutVerified && (
+                <p id="about-verified" style={{ fontSize: 14, color: C.secondary, margin: '8px 0 0 16px', lineHeight: 1.45 }}>
+                  Verified means you or an authorised teammate confirmed the song in Review and the show saved. A recognised or typed title on its own isn’t enough. Unidentified entries are saved separately and aren’t verified.
+                </p>
+              )}
             </div>
 
-            {/* ── One moment, and the record ── */}
-            <div style={{ marginTop: 24 }}>
-              {(!recordKnown || (!firstCaptured && (intelligenceState === 'loading' || intelligenceState === 'idle'))) && (
-                <div aria-busy="true" style={{ marginBottom: 16 }}>
-                  <Skeleton h={13} w="28%" r={4} />
-                  <Skeleton h={18} w="62%" r={5} mt={8} />
-                </div>
-              )}
-              {recordKnown && moment && (firstCaptured || intelligenceState === 'ok') && (
-                <div style={{ marginBottom: 16 }}>
-                  <p style={{ fontSize: 14, fontWeight: 600, color: 'var(--sl-gold-text)', margin: 0 }}>{moment.label}</p>
-                  <p style={{ fontSize: 18, fontWeight: 500, color: C.text, margin: '3px 0 0', letterSpacing: '-0.01em', lineHeight: 1.3, overflowWrap: 'anywhere' }}>{moment.detail}</p>
-                </div>
-              )}
-              <RecordFinish
-                data={recordFinish}
-                label={actingAsArtistId && performance?.artist_name ? `${/s$/i.test(performance.artist_name) ? `${performance.artist_name}’` : `${performance.artist_name}’s`} record` : 'Your record'}
-                startRef={venueHeadingRef}
-                pipRef={pipRef}
-                onLanded={() => setOrbLanded(true)}
-              />
-            </div>
+            {/* ── One moment ── */}
+            {momentPending && (
+              <div aria-busy="true" style={{ marginTop: 14 }}>
+                <Skeleton h={13} w="28%" r={4} />
+                <Skeleton h={18} w="62%" r={5} mt={8} />
+              </div>
+            )}
+            {recordKnown && moment && (heldMilestone || firstCaptured || intelligenceState === 'ok') && (
+              <div style={{ marginTop: 14 }}>
+                <p style={{ fontSize: 14, fontWeight: 600, color: 'var(--sl-gold-text)', margin: 0 }}>{moment.label}</p>
+                <p style={{ fontSize: 18, fontWeight: 500, color: C.text, margin: '3px 0 0', letterSpacing: '-0.01em', lineHeight: 1.3, overflowWrap: 'anywhere' }}>{moment.detail}</p>
+              </div>
+            )}
+            <div style={{ height: 12 }} />
 
             {/* ── The full saved setlist ── */}
-            <div style={{ marginTop: 6 }}>
-              <p style={{ fontSize: 15, fontWeight: 600, color: C.secondary, margin: '0 0 6px' }}>Tonight’s setlist</p>
-              <ol style={{ listStyle: 'none', margin: 0, padding: 0 }}>
+            <div>
+              <ol aria-label="Setlist" style={{ listStyle: 'none', margin: 0, padding: 0 }}>
                 {confirmedSongs.map((s, i) => (
                   <li key={s.id} style={{ display: 'flex', alignItems: 'baseline', gap: 14, padding: '10px 0', borderTop: i ? '1px solid var(--sl-line)' : 'none' }}>
                     <span style={{ fontSize: 12.5, color: C.muted, minWidth: 20, textAlign: 'right', fontFamily: '"DM Mono", monospace', flexShrink: 0 }}>{i + 1}</span>
                     {s.source === 'unidentified'
-                      ? <span style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 16.5, fontWeight: 600, color: 'var(--sl-warn)' }}><AlertCircle size={15} aria-hidden="true" />Not identified</span>
+                      ? <span style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 16.5, fontWeight: 500, color: C.muted }}><AlertCircle size={14} aria-hidden="true" style={{ flexShrink: 0 }} />Unidentified</span>
                       : <span style={{ fontSize: 16.5, fontWeight: 450, color: C.text, lineHeight: 1.3, overflowWrap: 'anywhere' }}>{s.title}</span>}
                   </li>
                 ))}
               </ol>
             </div>
 
-            {/* ── Sharing, then the claim sheet ── */}
-            <div className="cer-share" style={{ marginTop: 32 }}>
-              {(() => {
+            {/* ── SHARE opens the existing card; EDIT SETLIST goes back to Review ── */}
+            <div className="cer-actions" style={{ display: 'flex', flexWrap: 'wrap', gap: 10, marginTop: 24 }}>
+              <button onClick={() => setShareOpen(o => !o)} aria-expanded={shareOpen} aria-controls="recap-share" style={outlineAction}>
+                {shareOpen ? 'Hide card' : 'Share'}
+              </button>
+              {canWrite && <button onClick={editSetlist} style={outlineAction}>Edit setlist</button>}
+            </div>
+
+            {/* ── Sharing (on request), then the claim sheet ── */}
+            <div id="recap-share" className="cer-share" hidden={!shareOpen} style={{ marginTop: 20 }}>
+              {shareOpen && (() => {
                   const royaltyAmount = estimate.expected
                   const artist = performance?.artist_name || ''
                   const venue = performance?.venue_name || ''
@@ -1603,13 +1614,19 @@ export default function ReviewPage({ params }: { params: { id: string } }) {
                 })()}
             </div>
 
-            {/* The claim sheet: one quiet row with tonight's estimate and its disclaimer. */}
+            {/* The record: one link to History (every show, and listed history apart). */}
+            <button onClick={() => router.push('/app/history')} aria-label={`${recordLabel}. Open History`}
+              style={{ width: '100%', display: 'flex', alignItems: 'center', gap: 12, textAlign: 'left', background: 'var(--sl-group)', border: 'none', borderRadius: 14, padding: '14px 12px 14px 16px', marginTop: 22, fontFamily: 'inherit', color: C.text, cursor: 'pointer' }}>
+              <span style={{ flex: 1, minWidth: 0, fontSize: 16, fontWeight: 600 }}>{recordLabel}</span>
+              <ChevronRight size={20} aria-hidden="true" style={{ color: 'var(--sl-text-4)', flexShrink: 0 }} />
+            </button>
+
+            {/* The claim sheet: one quiet row. Estimates live in Submissions, not here. */}
             {(() => {
               const body = (
                 <>
                   <span style={{ flex: 1, minWidth: 0 }}>
                     <span style={{ display: 'block', fontSize: 16, fontWeight: 600, color: C.text }}>Claim sheet</span>
-                    <span style={{ display: 'block', fontSize: 13.5, color: C.secondary, marginTop: 3, lineHeight: 1.4 }}>Tonight’s estimate {formatEstimate(estimate.expected)} {ESTIMATE_UNIT} {ESTIMATE_DISCLAIMER}</span>
                   </span>
                   {canWrite && <ChevronRight size={20} aria-hidden="true" style={{ color: 'var(--sl-text-4)', flexShrink: 0 }} />}
                 </>
@@ -1620,16 +1637,7 @@ export default function ReviewPage({ params }: { params: { id: string } }) {
                 : <div style={rowStyle}>{body}</div>
             })()}
 
-            <div className="cer-actions" style={{ display: 'flex', flexDirection: 'column', gap: 4, marginTop: 16, paddingBottom: 24 }}>
-              <button onClick={() => router.push('/app/dashboard')}
-                style={{ width: '100%', minHeight: 48, background: 'transparent', border: '1px solid color-mix(in srgb, var(--sl-text) 14%, transparent)', borderRadius: 14, color: C.secondary, fontSize: 13.5, fontWeight: 800, letterSpacing: '0.08em', textTransform: 'uppercase', cursor: 'pointer', fontFamily: 'inherit' }}>
-                Back to your record
-              </button>
-              <button onClick={() => setShowComplete(false)}
-                style={{ width: '100%', minHeight: 44, background: 'transparent', border: 'none', borderRadius: 10, color: C.secondary, fontSize: 13, fontWeight: 800, letterSpacing: '0.08em', textTransform: 'uppercase', cursor: 'pointer', fontFamily: 'inherit' }}>
-                Review the night
-              </button>
-            </div>
+            <div aria-hidden="true" style={{ height: 24 }} />
           </div>
         </PageFrame>
 
@@ -1637,7 +1645,7 @@ export default function ReviewPage({ params }: { params: { id: string } }) {
           @keyframes fadeUp { from{opacity:0;transform:translateY(12px)} to{opacity:1;transform:translateY(0)} }
           @keyframes spin { to{transform:rotate(360deg)} }
           /* The entrance: one short cross-fade, the tick draws once; the
-             record's orb lands on its dot (RecordFinish). */
+             saved line follows. */
           @keyframes cerIn { from { opacity: 0 } to { opacity: 1 } }
           @keyframes cerTick { to { stroke-dashoffset: 0 } }
           .cer-tick path { stroke-dasharray: 12; stroke-dashoffset: 12; animation: cerTick 0.24s 0.14s ease-out forwards; }
