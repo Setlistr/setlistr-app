@@ -3,7 +3,8 @@ import { writerCredit } from '@/lib/writer-credits'
 
 // ── MusicBrainz song enrichment ───────────────────────────────────────────────
 // Called when user manually adds a song — async background lookup
-// Returns: isrc, composer, publisher if found
+// Returns: isrc, and composer from writer relations only, if found. publisher
+// stays in the response (always empty) so existing callers are unchanged.
 // Never blocks the user — fire-and-forget from the client
 
 export const runtime = 'nodejs'
@@ -47,31 +48,23 @@ async function searchMusicBrainz(title: string, artist: string) {
   // Extract ISRC — check both recording.isrcs and individual releases
   const isrc = recording.isrcs?.[0] || ''
 
-  // Extract artist credits as composer proxy (for original songs)
-  // Also check relations for explicit composer/lyricist credits
-  const artistCredits = recording['artist-credit']
-    ?.map((ac: any) => ac.artist?.name)
-    ?.filter(Boolean) || []
-
+  // Writers only from explicit composer/lyricist/writer relations. The
+  // performer is not a writer credit and a release's label is not a publisher,
+  // so neither is offered in their place: no relation means no writer, and no
+  // publisher is looked up here at all.
   const relationComposers = recording.relations
     ?.filter((r: any) => ['composer', 'lyricist', 'writer', 'co-composer'].includes(r.type)) || []
 
   // One credit per person, whatever roles they hold (lib/writer-credits.ts).
-  const relationCredit = writerCredit(relationComposers)
-  const composer = relationCredit
-    ? relationCredit
-    : artistCredits.join(', ')  // fall back to artist credits
+  const composer = writerCredit(relationComposers)
 
   // Extract canonical artist
   const canonicalArtist = recording['artist-credit']?.[0]?.artist?.name || artist
 
-  // Extract label as publisher proxy
-  const publisher = recording.releases?.[0]?.['label-info']?.[0]?.label?.name || ''
-
   return {
     isrc,
     composer,
-    publisher,
+    publisher: '',
     canonical_artist: canonicalArtist,
     score: recording.score || 0,
   }
