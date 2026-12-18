@@ -27,12 +27,12 @@ import { ESTIMATE_DISCLAIMER, ESTIMATE_UNIT, formatEstimate } from '@/lib/estima
 import { PageFrame } from '@/components/ui/PageFrame'
 import { LoadError } from '@/components/ui/LoadError'
 import { Skeleton } from '@/components/ui/Skeleton'
+import { nextKeyboardState, isTextEntry, NO_KEYBOARD, type KeyboardState } from '@/lib/keyboard-viewport'
 import { useWorkspaceRole } from '@/components/layout/WorkspaceRole'
 import { RecordFinish, ORB_GOLD, type RecordFinishData } from '@/components/record/RecordFinish'
 import { isCapturedShow } from '@/lib/performance-status'
 import { summarizeRecord, milestoneHeldBy, MILESTONE_STEP } from '@/lib/record-summary'
 import { showDay } from '@/lib/show-date'
-import { nextKeyboardState, isTextEntry, NO_KEYBOARD, type KeyboardState } from '@/lib/keyboard-viewport'
 
 const C = {
   bg: 'var(--sl-bg)', card: 'var(--sl-surface)', cardGrad: 'var(--sl-card-bg)', cardHover: 'var(--sl-surface-2)',
