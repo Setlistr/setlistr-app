@@ -70,7 +70,7 @@ function read(rel: string): string {
   const dashboard = read('app/app/dashboard/page.tsx')
   check('Dashboard: dedicated Filing Queue nav button removed', !dashboard.includes("router.push('/app/file')") || !dashboard.includes('Filing queue</span>'))
   check('Dashboard: unused ClipboardList import removed', !dashboard.includes('ClipboardList'))
-  check('Dashboard: the "Not yet marked submitted" ledger row routes to the Filing Queue, not history', /router\.push\('\/app\/file'\)[\s\S]{0,400}Not yet marked submitted/.test(dashboard))
+  check('Dashboard: the filing row (marked submitted, estimate) routes to the Filing Queue, not history', /href=\{firstStep \? firstStep\.href : '\/app\/file'\}[\s\S]{0,400}Filing and royalties/.test(dashboard) && dashboard.includes('marked submitted'))
 }
 
 // ── Direction B frame: the shell owns page height and safe areas; one
@@ -82,7 +82,7 @@ function read(rel: string): string {
     check(`${rel}: no bare 100svh page minimum inside the shell (forced a scroll of header + nav height)`, !read(rel).includes("minHeight: '100svh'"))
   }
   const dashboard = read('app/app/dashboard/page.tsx')
-  check('Dashboard: hero, milestone, submitted and last show all come from summarizeRecord()', dashboard.includes('summarizeRecord(performances)') && dashboard.includes('record.count') && dashboard.includes('<NextMilestoneRow count={record.count} />') && dashboard.includes('record.submitted') && dashboard.includes('record.lastShow'))
+  check('Dashboard: the record row, milestone, submitted and latest show all come from summarizeRecord()', dashboard.includes('summarizeRecord(performances)') && dashboard.includes('record.count') && dashboard.includes('milestoneFor(record.count)') && dashboard.includes('record.submitted') && dashboard.includes('record.lastShow'))
   // One milestone component for the dashboard and the post-save celebration:
   // dots from milestoneFor(), the celebration's step only when the save added a counted show.
   const nextMilestone = read('components/record/NextMilestone.tsx'), recordFinish = read('components/record/RecordFinish.tsx'), reviewSrc = read('app/app/review/[id]/page.tsx')
@@ -99,7 +99,7 @@ function read(rel: string): string {
   check('Root layout: pinch zoom is not capped', !/maximumScale\s*:/.test(read('app/layout.tsx')))
   check('Dashboard: record query selects only columns it uses (no captured_by_name/photo_url)', !/captured_by_name|photo_url/.test(dashboard))
   check('Dashboard: a failed load lands on the error state (try/catch around the load, fetch failures handled)', dashboard.includes('try { await loadInner() } catch') && dashboard.includes('setEstimatesUnavailable('))
-  check('Dashboard: the counting rule (imported shows listed in History, not counted) is available behind a named, expandable control', dashboard.includes('Shows recorded in Setlistr. Listings imported from setlist.fm are shown separately.') && dashboard.includes('aria-label="How the record is counted"') && dashboard.includes('aria-expanded={countInfoOpen}') && dashboard.includes('aria-controls="record-count-info"'))
+  check('Dashboard: the counting rule (imported shows listed in History, not counted) is stated on the listings row', dashboard.includes('listed history, not counted') && dashboard.includes('href="/app/history"'))
   const history = read('app/app/history/page.tsx')
   check('History: scope unchanged (no data_source filter on the query) but the imported split is stated', !/\.neq\('data_source'/.test(history) && history.includes('on your live record') && history.includes('{importedCount} listed on setlist.fm'))
   const ctx = read('app/api/team/context-data/route.ts')

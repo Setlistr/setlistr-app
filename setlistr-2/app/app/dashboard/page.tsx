@@ -3,23 +3,22 @@ import { useEffect, useState, useRef } from 'react'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { createClient } from '@/lib/supabase/client'
-import { ChevronRight, Mic, Info, AlertCircle } from 'lucide-react'
+import { ChevronRight, Mic } from 'lucide-react'
 import { useActingAs } from '@/components/ActingAsProvider'
 import { openAccountMenu } from '@/components/layout/AccountMenu'
 import { useWorkspaceRole } from '@/components/layout/WorkspaceRole'
 import { NextShowSummary, useShowActions } from '@/components/scheduling/UpcomingShows'
 import { pickNextScheduled } from '@/lib/scheduleTime'
 import { TonightBand, useTonightShows, capturerText, UnfinishedCaptureRow } from '@/components/scheduling/TonightShows'
-import { isCapturedShow, isRealVenue } from '@/lib/performance-status'
-import { summarizeRecord, showDate, lastShowLabel } from '@/lib/record-summary'
-import { showDay } from '@/lib/show-date'
+import { isCapturedShow, isCompleteStage } from '@/lib/performance-status'
+import { summarizeRecord, showDate, lastShowLabel, milestoneFor } from '@/lib/record-summary'
+import { summarizeEntries, isUnresolvedEntry, type StoredEntry } from '@/lib/setlist-entries'
 import { hasEverBeenConnected } from '@/lib/teamConnectionHistory'
 import {
   estimateRoyalties, aggregateUnclaimedEarnings,
   capacityToBand, type ShowEstimateInput,
 } from '@/lib/royalty-estimate'
 import { Skeleton } from '@/components/ui/Skeleton'
-import { NextMilestoneRow } from '@/components/record/NextMilestone'
 import { PERFORMED_SONGS_FILTER } from '@/lib/performed-songs'
 import { computeFilingStatus, showReadiness, readinessHref, type FilingProfileFields, type ShowReadiness } from '@/lib/filing-status'
 import { loadFilingProfile } from '@/lib/load-filing-profile'
@@ -47,25 +46,6 @@ type BitEvent = {
 }
 
 type ManagedArtist = { artist_id: string; artist_name: string; role: string; avatar_url?: string | null }
-
-// Deliberately no 'draft' case: capturedPerfs (this file's only source for
-// anything rendered via this function) excludes status='draft' at the
-// filter level, so a draft performance never reaches here.
-// The words come from the shared readiness rule (lib/filing-status.ts
-// showReadiness), the same one History uses: a saved show stays "Saved"
-// while a filing detail is missing.
-function getDisplayStatus(p: Performance, r: ShowReadiness): { label: string; color: string } {
-  if (p.data_source === 'setlistfm_imported') return { label: 'Listed on setlist.fm', color: 'var(--sl-text-3)' }
-  // Purely the artist's own self-reported action (see markSubmitted() in
-  // app/app/submit/[id]/page.tsx) — Setlistr never files with a PRO or
-  // verifies receipt. "Marked submitted" says that; "Submitted" alone
-  // reads as a confirmed fact.
-  if (r.kind === 'submitted') return { label: 'Marked submitted', color: 'var(--sl-ok)' }
-  if (r.kind === 'live') return { label: 'Live', color: 'var(--sl-live)' }
-  if (r.kind === 'review') return { label: 'Needs review', color: 'var(--sl-warn)' }
-  if (r.kind === 'ready') return { label: 'Ready to submit', color: 'var(--sl-gold-text)' }
-  return { label: 'Saved', color: 'var(--sl-text-3)' }
-}
 
 function minutesSince(d: string) { return Math.floor((Date.now() - new Date(d).getTime()) / 60000) }
 function hoursSince(d: string)   { return (Date.now() - new Date(d).getTime()) / 3600000 }
@@ -186,6 +166,11 @@ export default function DashboardPage() {
   // were read. null: not read, so a saved show is only said to be saved.
   const [filingProfile, setFilingProfile]       = useState<{ profile: FilingProfileFields; isDelegate: boolean } | null>(null)
   const [songCountsRead, setSongCountsRead]     = useState(false)
+  // The latest show's setlist (and the show waiting for review, when that's a
+  // different one), read for Home's preview: up to three titles and the entry
+  // counts by the shared named/unidentified rule (lib/setlist-entries.ts).
+  // null: not read yet; 'error': the read failed.
+  const [previewEntries, setPreviewEntries]     = useState<Record<string, StoredEntry[]> | 'error' | null>(null)
 
   // Gated on `resolved` (not just present-but-still-validating `actingAs`) so
   // this never runs before the provider has finished checking a saved value
@@ -551,30 +536,32 @@ export default function DashboardPage() {
   const submittedAggregate = aggregateUnclaimedEarnings(submittedEstimates)
   const lifetimeTotal      = aggregate.totalExpected + submittedAggregate.totalExpected
 
-  // The same shows the record counts (no placeholder or in-progress rows —
-  // a live show is already the row at the top), newest by the show's own
-  // date: an upload filed today for a gig last month is not the newest.
-  const recentPerfs = [...recordShows]
-    .sort((a, b) => (showDate(b)?.getTime() ?? 0) - (showDate(a)?.getTime() ?? 0))
-    .slice(0, 5)
-
-  const recordCities = new Set(recordShows.map(p => p.city?.trim().toLowerCase()).filter(Boolean)).size
-
-  // Without a start year the artist gave (Settings), years on stage come
-  // from the shows on the live record only: a setlist.fm listing's date is
-  // never taken as evidence of years on stage.
-  const careerStartDate = recordShows.length > 0
-    ? recordShows.reduce((earliest, p) => {
-        const d = p.performance_date || p.started_at || p.created_at
-        return d < earliest ? d : earliest
-      }, recordShows[0].performance_date || recordShows[0].started_at || recordShows[0].created_at)
-    : null
-
-  const careerYears = careerStartYear > 0
-    ? new Date().getFullYear() - careerStartYear
-    : careerStartDate
-    ? Math.max(1, new Date().getFullYear() - new Date(careerStartDate).getFullYear())
-    : 0
+  // Home leads with one show: the latest on the record (the same
+  // isCapturedShow set the count uses, newest by the show's own date). A show
+  // still waiting for review keeps its own link, even when something else
+  // (a show in progress, tonight's booking) leads.
+  const byShowDateDesc = (a: Performance, b: Performance) => (showDate(b)?.getTime() ?? 0) - (showDate(a)?.getTime() ?? 0)
+  const latestShow = (record.lastShow && recordShows.find(p => p.id === record.lastShow!.id)) || [...recordShows].sort(byShowDateDesc)[0] || null
+  const pendingReview = recordShows.filter(p => !isCompleteStage(p)).sort(byShowDateDesc)[0] || null
+  const previewIds = Array.from(new Set([latestShow?.id, pendingReview?.id].filter(Boolean) as string[])).join(',')
+  useEffect(() => {
+    if (!previewIds) { setPreviewEntries(null); return }
+    let cancelled = false
+    setPreviewEntries(null)
+    createClient().from('performance_songs_visible').select('performance_id, title, source, artist_modified, position')
+      .in('performance_id', previewIds.split(',')).or(PERFORMED_SONGS_FILTER).order('position')
+      .then(({ data, error }: { data: any[] | null; error: any }) => {
+        if (cancelled) return
+        if (error) { setPreviewEntries('error'); return }
+        const byShow: Record<string, StoredEntry[]> = {}
+        for (const r of data || []) (byShow[r.performance_id] ||= []).push(r)
+        setPreviewEntries(byShow)
+      }, () => { if (!cancelled) setPreviewEntries('error') })
+    return () => { cancelled = true }
+  }, [previewIds])
+  const entriesFor = (id: string | undefined): StoredEntry[] | null =>
+    id && previewEntries && previewEntries !== 'error' ? (previewEntries[id] || []) : null
+  const shortDay = (p: Performance) => showDate(p)?.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' }) || ''
 
   // A show's readiness by the shared rule. Its filing details are only
   // judged once the PRO details and song counts were read (and the delegate
@@ -688,31 +675,19 @@ export default function DashboardPage() {
     )
   })()
 
-  // The show just played, in the shared readiness rule's words: the setlist
-  // to look over, its one filing step, or ready for the artist to submit.
-  const morningAfterReadiness = morningAfterPerf ? readinessOf(morningAfterPerf) : null
-  const morningAfterTitle = !morningAfterReadiness ? ''
-    : morningAfterReadiness.kind === 'review' ? 'Give the setlist a quick look'
-    : morningAfterReadiness.kind === 'ready' ? 'Ready to submit'
-    : morningAfterReadiness.kind === 'details' && morningAfterReadiness.step ? morningAfterReadiness.step
-    : 'Saved to your record'
-  const morningAfterHref = morningAfterPerf && morningAfterReadiness && morningAfterReadiness.kind !== 'review' ? readinessHref(morningAfterPerf.id, morningAfterReadiness) : null
-  // After the first show, a saved setlist's filing step isn't the lead: it's
-  // the ledger's first row instead (a setlist still to review keeps the band).
-  const reviewBand = morningAfterPerf && !livePerf && !(firstShowHome && morningAfterReadiness?.kind !== 'review') && (
-    <button onClick={() => morningAfterHref ? router.push(morningAfterHref) : navigateToPerformance(morningAfterPerf)} style={bandButton}>
+  // A show still waiting for review: one row with its own way back in, under
+  // whatever leads (a show in progress, tonight's booking), or above the
+  // latest show when that's a different, saved one. Without a lead, the latest
+  // show itself says "Needs review" and needs no second row.
+  const pendingToName = (entriesFor(pendingReview?.id) || []).filter(isUnresolvedEntry).length
+  const reviewRow = (lead: boolean) => pendingReview && (lead || pendingReview.id !== latestShow?.id) && (
+    <button onClick={() => navigateToPerformance(pendingReview)} aria-label={`${canCapture ? 'Review' : 'View'} the setlist from ${pendingReview.venue_name || 'this show'}`} style={bandButton}>
       <span style={{ flex: 1, minWidth: 0 }}>
-        <StatusLine color="var(--sl-gold-text)">
-          {actingAs ? `${possessive(actingAs.artist_name)} set is in` : `Good night at ${morningAfterPerf.venue_name}`}
-        </StatusLine>
-        <span style={bandTitle}>{morningAfterTitle}</span>
-        <span style={bandSub}>
-          {actingAs ? `${morningAfterPerf.venue_name}` : ''}
-          {actingAs && songCountMap[morningAfterPerf.id] ? ' · ' : ''}
-          {songCountMap[morningAfterPerf.id] ? `${songsText(songCountMap[morningAfterPerf.id])} on the setlist` : (!actingAs ? (morningAfterPerf.city || 'Last night') : '')}
-        </span>
+        <StatusLine color="var(--sl-warn)">Needs review</StatusLine>
+        <span style={bandTitle}>{pendingReview.venue_name || 'Untitled show'}</span>
+        <span style={bandSub}>{[shortDay(pendingReview), pendingToName ? `${pendingToName} to name` : null].filter(Boolean).join(' · ')}</span>
       </span>
-      {chevron}
+      <span style={{ fontSize: 13, fontWeight: 800, letterSpacing: '0.08em', textTransform: 'uppercase', color: 'var(--sl-gold-text)', flexShrink: 0 }}>{canCapture ? 'Review' : 'View'}</span>
     </button>
   )
 
@@ -750,53 +725,18 @@ export default function DashboardPage() {
     ))}</>
   )
 
-  const hasBand = !showLoading && (!!(liveBand || unfinishedBands || reviewBand || todayBand || startMessage))
+  // One lead, in order: a show in progress, tonight's booking. A show still
+  // to review stays reachable under it.
+  const leadBand = !!(liveBand || unfinishedBands || todayBand)
+  const reviewBand = !showLoading && !loadFailed && reviewRow(leadBand)
+  const hasBand = !showLoading && (!!(liveBand || unfinishedBands || todayBand || reviewBand || startMessage))
   const bands = hasBand && (
     // minmax(0, 1fr): a row's long text truncates or wraps inside the column instead
     // of widening it past a narrow screen (320 px at larger text sizes).
-    <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 8, paddingTop: 8 }}>{liveBand}{unfinishedBands}{reviewBand}{todayBand}{startMessage}</div>
+    <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 8, paddingTop: 8 }}>{liveBand}{unfinishedBands}{todayBand}{startMessage}{reviewBand}</div>
   )
 
-  // The one sentence under the number.
-  let caption: React.ReactNode
-  if (livePerf && isRealVenue(livePerf.venue_name)) {
-    caption = <>When the show ends, it joins the record as <b style={{ color: 'var(--sl-text)', fontWeight: 600 }}>show {record.count + 1}</b>.</>
-  } else if (!livePerf && morningAfterPerf && record.lastShow?.id === morningAfterPerf.id) {
-    caption = <>{morningAfterPerf.venue_name} is on the record as <b style={{ color: 'var(--sl-text)', fontWeight: 600 }}>show {record.count}</b>.</>
-  } else {
-    const where = recordCities > 0 ? `${recordCities} ${recordCities === 1 ? 'city' : 'cities'}` : ''
-    const when = careerYears > 0 ? `${careerYears} ${careerYears === 1 ? 'year' : 'years'} on stage` : ''
-    caption = where || when
-      ? <><b style={{ color: 'var(--sl-text)', fontWeight: 600 }}>{where || when}</b>{where && when ? `, ${when}` : ''}.</>
-      : <><b style={{ color: 'var(--sl-text)', fontWeight: 600 }}>Shows on the record</b>.</>
-  }
-
-  // Hero size: phones as reviewed (200, or 168 under a session row, capped
-  // by width); the wider layouts set --d-hero / --d-hero-band from the
-  // space the content actually has (container units, not the window).
-  const heroSize = hasBand ? 'var(--d-hero-band, min(104px, 30cqw))' : 'var(--d-hero, min(104px, 30cqw))'
-  // The overline carries the information button (44px target, named, with its
-  // expanded state); Escape closes the explanation and focus stays on the button.
-  const overlineEl = (
-    <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingTop: 8 }}>
-      <p style={{ fontSize: 'var(--d-ov, 12.5px)', fontWeight: 800, letterSpacing: '0.14em', textTransform: 'uppercase', color: 'var(--sl-gold-text)', margin: 0 }}>{overline}</p>
-      <button onClick={() => setCountInfoOpen(o => !o)} onKeyDown={e => { if (e.key === 'Escape') setCountInfoOpen(false) }}
-        aria-label="How the record is counted" aria-expanded={countInfoOpen} aria-controls="record-count-info"
-        style={{ width: 44, height: 44, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', background: 'none', border: 'none', borderRadius: 22, color: countInfoOpen ? 'var(--sl-gold-text)' : 'var(--sl-text-3)', cursor: 'pointer', flexShrink: 0 }}>
-        <Info size={17} aria-hidden="true" />
-      </button>
-    </div>
-  )
-  const heroStyle: React.CSSProperties = { fontFamily: 'var(--sl-font-display)', fontWeight: 400, fontSize: heroSize, lineHeight: 0.8, letterSpacing: '0.005em', margin: '6px 0 0 -5px', color: 'var(--sl-text)', fontVariantNumeric: 'tabular-nums' }
   const captionStyle: React.CSSProperties = { fontSize: 'var(--d-cap, 16px)', color: 'var(--sl-text-2)', margin: '12px 0 0', lineHeight: 1.45, maxWidth: '22em' }
-  // The counting rule, on demand. Kept in the page (hidden when closed) so the
-  // button's aria-controls always points at it.
-  const countInfo = (
-    <div id="record-count-info" hidden={!countInfoOpen} style={{ fontSize: 14, color: 'var(--sl-text-2)', margin: '10px 0 0', lineHeight: 1.5, maxWidth: '30em' }}>
-      Shows recorded in Setlistr. Listings imported from setlist.fm are shown separately.
-    </div>
-  )
-
   // Each state fills the same three areas: the poster (number + sentence),
   // the ledger, and "more" (coming up, recent shows). On phones they stack
   // in that order; with room for two columns the ledger sits beside the
@@ -878,96 +818,135 @@ export default function DashboardPage() {
       </div>
     )
   } else {
-    poster = firstShowHome ? (
-      // The first show: said in words, then the run to the next milestone.
-      <div style={{ paddingTop: hasBand ? 12 : 20 }}>
-        <h1 style={{ fontSize: 26, fontWeight: 800, letterSpacing: '-0.02em', lineHeight: 1.15, color: 'var(--sl-text)', margin: '0 0 8px', textWrap: 'balance', overflowWrap: 'anywhere' } as React.CSSProperties}>
-          {actingAs ? `${possessive(actingAs.artist_name)} first show is on the record.` : 'Your first show is on your record.'}
-        </h1>
-        <p style={{ ...captionStyle, margin: 0 }}>{actingAs ? 'Capture the next set to keep it growing.' : 'Capture your next set to keep it growing.'}</p>
-        <div style={{ marginTop: 16 }}>
-          <NextMilestoneRow count={record.count} />
-          {!hasBand && record.lastShow && (
-            <div style={rowBase}>
-              <span style={rowLabel}>Last show</span>
-              <span style={rowValue}>{lastShowLabel(record.lastShow.date)}</span>
-            </div>
-          )}
+    // The latest show leads: its day, venue and city (no photo needed), its
+    // saved state with the real entry totals, the first three titles and
+    // VIEW SETLIST. Then the record, listed history and filing, one row each.
+    const ls = latestShow
+    const rows = entriesFor(ls?.id)
+    const counts = rows ? summarizeEntries(rows) : null
+    const savedShow = !!ls && isCompleteStage(ls)
+    const d = ls ? showDate(ls) : null
+    const when = d ? lastShowLabel(d) : ''
+    const kicker = record.count === 1
+      ? (actingAs ? `${possessive(actingAs.artist_name)} first show on the record` : 'Your first show on the record')
+      : [when, /\d{4}/.test(when) ? null : (ls ? shortDay(ls) : null)].filter(Boolean).join(' · ')
+    const place = [ls?.city, record.count === 1 && ls ? shortDay(ls) : null].filter(Boolean).join(' · ')
+    const milestone = milestoneFor(record.count)
+    // Something else leads (a show in progress, tonight's booking): the latest
+    // show steps back to one row, unless it is the show waiting for review,
+    // whose row is already under the lead.
+    const compact = leadBand
+    const lastShowRow = compact && ls && ls.id !== pendingReview?.id && (
+      <button onClick={() => navigateToPerformance(ls)} className="sl-hoverable" style={{ ...linkRow, minHeight: 60 }}>
+        <span style={rowLabel}>
+          <span style={{ display: 'block', fontSize: 13, color: 'var(--sl-text-3)' }}>Last show</span>
+          <span style={{ display: 'block', color: 'var(--sl-text)', fontWeight: 600, fontSize: 16 }}>{ls.venue_name || 'Untitled show'}</span>
+          <span style={rowSmall}>{[ls.city, shortDay(ls), savedShow ? (counts ? `Saved · ${counts.unidentified > 0 ? `${counts.entries} ${counts.entries === 1 ? 'entry' : 'entries'} · ${counts.unidentified} unidentified` : `${counts.entries} ${counts.entries === 1 ? 'song' : 'songs'}`}` : 'Saved') : null].filter(Boolean).join(' · ')}</span>
+        </span>
+        {chevron}
+      </button>
+    )
+    // The record (History) and listed history: one row each.
+    const recordRows = (
+      <>
+        <Link href="/app/history" className="sl-hoverable" style={{ ...linkRow, color: 'inherit', textDecoration: 'none' }}>
+          <span style={rowLabel}>
+            <span style={{ color: 'var(--sl-text)', fontWeight: 600 }}>{record.count} {record.count === 1 ? 'show' : 'shows'} on {actingAs ? possessive(actingAs.artist_name) : 'your'} record</span>
+            <span style={rowSmall}>Next milestone · show {milestone.next} · {milestone.toGo} to go</span>
+          </span>
+          {chevron}
+        </Link>
+        {listedCount > 0 && (
+          <Link href="/app/history" className="sl-hoverable" style={{ ...linkRow, color: 'inherit', textDecoration: 'none' }}>
+            <span style={rowLabel}>
+              <span style={{ color: 'var(--sl-text)', fontWeight: 600 }}>Listed on setlist.fm</span>
+              <span style={rowSmall}>{listedCount} {listedCount === 1 ? 'listing' : 'listings'} in History · listed history, not counted</span>
+            </span>
+            {chevron}
+          </Link>
+        )}
+      </>
+    )
+    poster = ls && (compact ? (
+      <div style={{ paddingTop: 12 }}>
+        {lastShowRow && <div style={{ borderTop: '1px solid var(--sl-line)' }}>{lastShowRow}</div>}
+        <div style={{ borderTop: lastShowRow ? undefined : '1px solid var(--sl-line)' }}>
+          {recordRows}
         </div>
       </div>
     ) : (
-      <>
-        {overlineEl}
-        <p style={heroStyle}>{record.count}</p>
-        <p style={captionStyle}>{caption}</p>
-        {countInfo}
-        {/* The record, complete: number, sentence and the run to the next milestone. */}
-        <div style={{ marginTop: 8 }}>
-          <NextMilestoneRow count={record.count} />
-          {!hasBand && record.lastShow && (
-            <div style={rowBase}>
-              <span style={rowLabel}>Last show</span>
-              <span style={rowValue}>{lastShowLabel(record.lastShow.date)}</span>
-            </div>
+      <div style={{ paddingTop: hasBand ? 20 : 24 }}>
+        <section aria-label="Latest show" style={{ position: 'relative' }}>
+          <span aria-hidden="true" style={{ display: 'block', width: 44, height: 2, background: 'var(--sl-gold)', margin: '0 0 16px' }} />
+          <p style={{ fontSize: 12.5, fontWeight: 800, letterSpacing: '0.14em', textTransform: 'uppercase', color: 'var(--sl-gold-text)', margin: '0 0 8px', overflowWrap: 'anywhere' }}>{kicker}</p>
+          <h1 style={{ fontSize: 34, fontWeight: 800, letterSpacing: '-0.03em', lineHeight: 1.06, color: 'var(--sl-text)', margin: 0, textWrap: 'balance', overflowWrap: 'anywhere' } as React.CSSProperties}>{ls.venue_name || 'Untitled show'}</h1>
+          {place && <p style={{ fontSize: 16, color: 'var(--sl-text-2)', margin: '4px 0 0' }}>{place}</p>}
+          {/* Saved state, with the real totals: every entry, and the
+              unidentified ones counted apart. A show still in review says so. */}
+          <p role="status" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', columnGap: 6, fontSize: 15.5, color: 'var(--sl-text)', margin: '14px 0 0', lineHeight: 1.4 }}>
+            <span aria-hidden="true" style={{ width: 8, height: 8, borderRadius: '50%', background: savedShow ? 'var(--sl-ok)' : 'var(--sl-warn)', flexShrink: 0, marginRight: 2 }} />
+            {savedShow ? (
+              <>
+                <span style={{ fontWeight: 600 }}>Saved</span>
+                {counts && (counts.unidentified > 0
+                  ? <><span>· {counts.entries} {counts.entries === 1 ? 'entry' : 'entries'}</span><span style={{ color: 'var(--sl-warn)', fontWeight: 600 }}>· {counts.unidentified} unidentified</span></>
+                  : <span>· {counts.entries} {counts.entries === 1 ? 'song' : 'songs'}</span>)}
+              </>
+            ) : (
+              <span style={{ color: 'var(--sl-warn)', fontWeight: 600 }}>Needs review{counts && counts.unidentified > 0 ? ` · ${counts.unidentified} to name` : ''}</span>
+            )}
+          </p>
+          {/* Up to three titles; the full setlist is one tap away. */}
+          {previewEntries === null ? (
+            <div aria-hidden="true" style={{ marginTop: 12 }}>{[0, 1, 2].map(i => <Skeleton key={i} h={20} w={`${60 - i * 10}%`} mt={i ? 14 : 0} />)}</div>
+          ) : rows && rows.length > 0 ? (
+            <ol aria-label="First songs of the setlist" style={{ listStyle: 'none', margin: '10px 0 0', padding: 0 }}>
+              {rows.slice(0, 3).map((r, i) => (
+                <li key={i} style={{ display: 'flex', alignItems: 'baseline', gap: 14, padding: '9px 0', borderTop: '1px solid var(--sl-line)' }}>
+                  <span style={{ fontSize: 12.5, color: 'var(--sl-text-3)', minWidth: 16, textAlign: 'right', fontFamily: '"DM Mono", monospace', flexShrink: 0 }}>{i + 1}</span>
+                  {isUnresolvedEntry(r)
+                    ? <span style={{ fontSize: 16, fontWeight: 600, color: 'var(--sl-warn)' }}>Unidentified</span>
+                    : <span style={{ fontSize: 16, color: 'var(--sl-text)', lineHeight: 1.3, overflowWrap: 'anywhere' }}>{r.title}</span>}
+                </li>
+              ))}
+            </ol>
+          ) : (
+            <p style={{ fontSize: 14, color: 'var(--sl-text-3)', margin: '10px 0 0' }}>{previewEntries === 'error' ? 'The setlist preview didn’t load.' : 'No songs on this setlist.'}</p>
           )}
+          <button onClick={() => navigateToPerformance(ls)} style={{ display: 'inline-flex', alignItems: 'center', minHeight: 44, marginTop: 4, padding: 0, background: 'none', border: 'none', fontFamily: SANS, fontSize: 13.5, fontWeight: 800, letterSpacing: '0.08em', textTransform: 'uppercase', color: 'var(--sl-gold-text)', cursor: 'pointer' }}>
+            {!savedShow && canCapture ? 'Review setlist' : 'View setlist'}
+          </button>
+        </section>
+        <div style={{ marginTop: 16, borderTop: '1px solid var(--sl-line)' }}>
+          {recordRows}
         </div>
-      </>
-    )
-    // After the first show: its one filing step, by the shared readiness
-    // rule, first in the ledger. Setlistr prepares the claim sheet; the
-    // artist submits it.
+      </div>
+    ))
+    // Filing stays in Submissions: one quiet row here, with the first show's
+    // one filing step when there is one (shared readiness rule).
     const firstReadiness = firstShowHome && recordShows[0] ? readinessOf(recordShows[0]) : null
     const firstHref = firstReadiness && recordShows[0] ? readinessHref(recordShows[0].id, firstReadiness) : null
     const firstStep = firstReadiness && firstHref && firstReadiness.step && (firstReadiness.kind === 'details' || firstReadiness.kind === 'ready')
       ? { label: firstReadiness.kind === 'ready' ? 'Your claim sheet is ready' : firstReadiness.step, note: firstReadiness.kind === 'ready' ? 'You submit it to your PRO yourself.' : 'For the claim sheet you submit to your PRO yourself.', href: firstHref }
       : null
+    const showEstimate = !estimatesUnavailable && lifetimeTotal > 0
+    const filingSummary = [
+      `${record.submitted} of ${record.count} marked submitted`,
+      estimatesUnavailable ? 'estimates didn’t load' : showEstimate ? `${money(lifetimeTotal)} est.` : null,
+    ].filter(Boolean).join(' · ')
     ledger = (
-      <>
-        {/* Secondary: filing progress and the estimates, set apart by space and a heading. */}
-        <h2 style={{ fontSize: 14, fontWeight: 600, color: 'var(--sl-text-2)', margin: 'var(--d-ledger-mt, 44px) 0 10px' }}>Filing and royalties</h2>
-        <div style={{ borderTop: '1.5px solid var(--sl-text)' }}>
-          {firstStep && (
-            <Link href={firstStep.href} className="sl-hoverable" style={{ ...linkRow, color: 'inherit', textDecoration: 'none' }}>
-              <span style={rowLabel}>
-                <span style={{ color: 'var(--sl-text)', fontWeight: 600 }}>{firstStep.label}</span>
-                <span style={rowSmall}>{firstStep.note}</span>
-              </span>
-              {chevron}
-            </Link>
-          )}
-          <div style={rowBase}>
-            <span style={rowLabel}>Marked submitted</span>
-            <span style={rowValue}>{record.submitted} <span style={unit}>of {record.count} {record.count === 1 ? 'show' : 'shows'}</span></span>
-          </div>
-          {estimatesUnavailable && (
-            <div style={rowBase}>
-              <span style={rowLabel}>Estimated royalties<small style={rowSmall}>Song counts didn{'’'}t load, so estimates aren{'’'}t shown</small></span>
-              <button onClick={retryLoad} style={{ ...secondaryButton, minHeight: 44, padding: '0 14px', fontSize: 14 }}>Try again</button>
-            </div>
-          )}
-          {!estimatesUnavailable && lifetimeTotal > 0 && (
-            <div style={rowBase}>
-              <span style={rowLabel}>Estimated royalties<small style={rowSmall}>All shows with setlists</small></span>
-              <span style={{ ...rowValue, fontSize: 'var(--d-value-lg, 18px)' }}>{money(lifetimeTotal)} <span style={unit}>est.</span></span>
-            </div>
-          )}
-          {!estimatesUnavailable && aggregate.unclaimedCount > 0 && (
-            // Routes to the Filing Queue — reviewing and marking these is
-            // what that page is for.
-            // Part of the total above: indented, and said so to assistive technology.
-            <button onClick={() => router.push('/app/file')} className="sl-hoverable"
-              aria-label={`Not yet marked submitted: ${money(aggregate.unclaimedExpected)} estimated${lifetimeTotal > 0 ? `, part of the ${money(lifetimeTotal)} estimated total` : ''}. Open Submissions`}
-              style={{ ...linkRow, minHeight: 48, paddingLeft: 16 }}>
-              <span style={{ ...rowLabel, fontSize: 14 }}>Not yet marked submitted</span>
-              <span style={{ ...rowValue, fontSize: 15, fontWeight: 500, color: 'var(--sl-text-2)' }}>{money(aggregate.unclaimedExpected)} <span style={unit}>est.</span></span>
-              {chevron}
-            </button>
-          )}
-        </div>
-        {!estimatesUnavailable && (lifetimeTotal > 0 || aggregate.unclaimedCount > 0) && (
-          <p style={{ fontSize: 13, color: 'var(--sl-text-3)', margin: '12px 0 0', lineHeight: 1.45 }}>Estimates only, not guaranteed. Payouts vary by PRO.</p>
+      <div style={{ marginTop: 'var(--d-ledger-mt, 28px)', borderTop: '1px solid var(--sl-line)' }}>
+        <Link href={firstStep ? firstStep.href : '/app/file'} className="sl-hoverable" style={{ ...linkRow, color: 'inherit', textDecoration: 'none' }}>
+          <span style={rowLabel}>
+            <span style={{ color: 'var(--sl-text)', fontWeight: 600 }}>{firstStep ? firstStep.label : 'Filing and royalties'}</span>
+            <span style={rowSmall}>{firstStep ? firstStep.note : filingSummary}</span>
+          </span>
+          {chevron}
+        </Link>
+        {!firstStep && showEstimate && (
+          <p style={{ fontSize: 13, color: 'var(--sl-text-3)', margin: '10px 0 0', lineHeight: 1.45 }}>Estimates only, not guaranteed. Payouts vary by PRO.</p>
         )}
-      </>
+      </div>
     )
   }
 
@@ -1027,53 +1006,6 @@ export default function DashboardPage() {
     </>
   )
 
-  // ── Recent shows: before the royalties summary on phones, so recent
-  //    activity has room. Tappable rows on one charcoal group. ──
-  const recent = !showLoading && !loadFailed && recentPerfs.length > 0 && (
-    <>
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
-        <h2 style={sectionHeading}>Recent shows</h2>
-        {recordShows.length > 5 && (
-          <Link href="/app/history" style={{ display: 'inline-flex', alignItems: 'center', minHeight: 44, marginTop: 28, fontSize: 14, fontWeight: 600, color: 'var(--sl-gold-text)', textDecoration: 'none' }}>All shows</Link>
-        )}
-      </div>
-      <div className="sl-recent" style={{ background: 'var(--sl-group)', borderRadius: 16, overflow: 'hidden', marginTop: 8 }}>
-        {recentPerfs.map((perf, idx) => {
-          const displayStatus = getDisplayStatus(perf, readinessOf(perf))
-          const d = showDay(perf, perf.show_timezone)
-          const songCount = songCountMap[perf.id] || 0
-          return (
-            <button key={perf.id} onClick={() => navigateToPerformance(perf)} className="sl-hoverable sl-recent-row" style={{ ...linkRow, display: 'grid', borderBottom: 'none', borderTop: idx ? '1px solid var(--sl-line)' : 'none', padding: '10px 12px 10px 14px' }}>
-              <span className="sl-recent-date" style={{ width: 34, textAlign: 'center' }}>
-                <span style={{ display: 'block', fontSize: 18, fontWeight: 600, color: 'var(--sl-text)', lineHeight: 1.1, fontVariantNumeric: 'tabular-nums' }}>{d ? d.getDate() : '–'}</span>
-                <span style={{ display: 'block', fontSize: 12, color: 'var(--sl-text-3)' }}>{d ? d.toLocaleDateString('en-US', { month: 'short' }) : ''}</span>
-              </span>
-              <span className="sl-recent-name" style={{ minWidth: 0 }}>
-                <span style={{ display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden', overflowWrap: 'anywhere', fontSize: 16, fontWeight: 600, lineHeight: 1.25, color: 'var(--sl-text)' } as React.CSSProperties}>{perf.venue_name || 'Untitled show'}</span>
-                <span style={{ display: 'block', fontSize: 13, color: 'var(--sl-text-3)' }}>{[perf.city, songCount > 0 ? songsText(songCount) : null].filter(Boolean).join(' · ')}</span>
-              </span>
-              <span className="sl-recent-status" style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 13, fontWeight: displayStatus.label === 'Needs review' ? 700 : 600, color: displayStatus.color }}>
-                {displayStatus.label === 'Needs review' && <AlertCircle size={14} aria-hidden="true" />}{displayStatus.label}
-              </span>
-              {chevron}
-            </button>
-          )
-        })}
-      </div>
-      {/* Listed history stays a tap away after the first capture: in
-          History, never counted on the record. */}
-      {listedCount > 0 && (
-        <Link href="/app/history" className="sl-hoverable" style={{ ...linkRow, color: 'inherit', textDecoration: 'none', marginTop: 8 }}>
-          <span style={rowLabel}>
-            <span style={{ color: 'var(--sl-text)', fontWeight: 600 }}>Listed on setlist.fm</span>
-            <span style={rowSmall}>{listedCount} {listedCount === 1 ? 'listing' : 'listings'} in History · listed history, not counted</span>
-          </span>
-          {chevron}
-        </Link>
-      )}
-    </>
-  )
-
   return (
     <div className="sl-dash" style={{ position: 'relative', minHeight: 'var(--sl-page-min-height, 100svh)', background: 'var(--sl-bg)', color: 'var(--sl-text)', fontFamily: SANS, overflow: 'hidden' }}>
       <div className="sl-dash-inner" style={{ maxWidth: 'var(--d-max, 480px)', margin: '0 auto', padding: 'var(--d-pad, 0 20px 40px)', position: 'relative' } as React.CSSProperties}>
@@ -1082,7 +1014,6 @@ export default function DashboardPage() {
         <div className="sl-dash-grid" style={{ position: 'relative' }}>
           {bands && <div className="sl-a-band">{bands}</div>}
           <div className="sl-a-poster">{poster}</div>
-          {recent && <div className="sl-a-recent">{recent}</div>}
           {ledger && <div className="sl-a-ledger">{ledger}</div>}
           {more && <div className="sl-a-more">{more}</div>}
         </div>
