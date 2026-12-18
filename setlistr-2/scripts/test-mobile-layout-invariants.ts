@@ -70,7 +70,7 @@ function read(rel: string): string {
   const dashboard = read('app/app/dashboard/page.tsx')
   check('Dashboard: dedicated Filing Queue nav button removed', !dashboard.includes("router.push('/app/file')") || !dashboard.includes('Filing queue</span>'))
   check('Dashboard: unused ClipboardList import removed', !dashboard.includes('ClipboardList'))
-  check('Dashboard: the filing row (marked submitted, estimate) routes to the Filing Queue, not history', /href=\{firstStep \? firstStep\.href : '\/app\/file'\}[\s\S]{0,400}Filing and royalties/.test(dashboard) && dashboard.includes('marked submitted'))
+  check('Dashboard: no filing or estimate rows on Home (filing lives in Submissions, reached from the tab bar)', !dashboard.includes('Filing and royalties') && !dashboard.includes('Estimated royalties') && !dashboard.includes('marked submitted'))
 }
 
 // ── Direction B frame: the shell owns page height and safe areas; one
@@ -82,13 +82,13 @@ function read(rel: string): string {
     check(`${rel}: no bare 100svh page minimum inside the shell (forced a scroll of header + nav height)`, !read(rel).includes("minHeight: '100svh'"))
   }
   const dashboard = read('app/app/dashboard/page.tsx')
-  check('Dashboard: the record row, milestone, submitted and latest show all come from summarizeRecord()', dashboard.includes('summarizeRecord(performances)') && dashboard.includes('record.count') && dashboard.includes('milestoneFor(record.count)') && dashboard.includes('record.submitted') && dashboard.includes('record.lastShow'))
+  check('Dashboard: the record row, milestone and latest show all come from summarizeRecord()', dashboard.includes('summarizeRecord(performances)') && dashboard.includes('record.count') && dashboard.includes('milestoneFor(record.count)') && dashboard.includes('record.lastShow'))
   // One milestone component for the dashboard and the post-save celebration:
   // dots from milestoneFor(), the celebration's step only when the save added a counted show.
   const nextMilestone = read('components/record/NextMilestone.tsx'), recordFinish = read('components/record/RecordFinish.tsx'), reviewSrc = read('app/app/review/[id]/page.tsx')
   check('Milestone row: one shared component (dots, milestoneFor) used by the dashboard and the celebration', nextMilestone.includes('milestoneFor(count)') && nextMilestone.includes('one dot per show') && !nextMilestone.includes('Each dot is one show') && !dashboard.includes('function MilestoneTicks') && recordFinish.includes('<NextMilestoneRow'))
   check('Celebration: count steps up only when this save put the show on the record (isCapturedShow before vs after)', reviewSrc.includes('const wasCounted = isCapturedShow(') && reviewSrc.includes('added: counted && !wasCounted') && recordFinish.includes('step = d.added'))
-  check('Milestones are earned by the show (its place on the record in show-date order), not by a save: one source for the moment and the card', reviewSrc.includes('setHeldMilestone(milestoneHeldBy(data, performance.id))') && reviewSrc.includes('if (heldMilestone) moment = {') && reviewSrc.includes('...(heldMilestone ? [{') && !reviewSrc.includes('intelligence.milestone)'))
+  check('Milestones are earned by the show (its place on the record in show-date order), not by a save: one source for the moment and the card', reviewSrc.includes('setHeldMilestone(milestoneHeldBy(data, performance.id))') && reviewSrc.includes("heldMilestone ? { label: 'Milestone'") && reviewSrc.includes('...(heldMilestone ? [{') && !reviewSrc.includes('intelligence.milestone)'))
   const cardsSrc = read('components/share-cards/RecordCards.tsx'), exportSrc = read('lib/share-card-export.ts')
   check('Share cards: the shared image comes from the browser layout (html-to-image), 1080 wide, no html2canvas fallback', exportSrc.includes("from 'html-to-image'") && exportSrc.includes('canvasWidth: target.width') && !reviewSrc.includes('html2canvas') && reviewSrc.includes('exportShareCard(cardDiv, format)'))
   check('Share cards: First Appearance and Royalty Moment are held back from selection, sharing and the preview page (code kept)', reviewSrc.includes("const HELD_CARDS = new Set(['song_debut', 'royalty_moment'])") && reviewSrc.includes('.filter(c => !HELD_CARDS.has(c.id))') && !read('app/app/share-preview/page.tsx').includes('<RoyaltyMomentCard') && !read('app/app/share-preview/page.tsx').includes('<SongDebutCard'))
@@ -236,7 +236,7 @@ function read(rel: string): string {
   check('Celebration: shared frame, shared estimate wording, the claim sheet opens only where the role can write', review.includes('<PageFrame style=') && review.includes('{ESTIMATE_DISCLAIMER}') && review.includes('aria-label="Open the claim sheet"') && review.includes('return canWrite') && review.includes("<button onClick={() => router.push(`/app/submit/${params.id}`)}"))
   check('Celebration: no unsupported first-live claims; ordinals are real', !/first time played live/i.test(review) && !/FIRST TIME PLAYED LIVE|LIVE DEBUT/.test(debutCard) && review.includes('First captured in Setlistr') && !review.includes('First appearance on your record') && review.includes('function ordinal('))
   check('Celebration: opens straight after save at the top; reduced motion shows everything at once', review.includes('setSeqPhase(7); setShowComplete(true)') && review.includes("window.scrollTo({ top: 0") && review.includes('@media (prefers-reduced-motion: reduce)') && review.includes("matchMedia('(prefers-reduced-motion: reduce)').matches) { setCount(target); return }"))
-  check('Celebration: optional intelligence has loading and failed states (never an endless loader)', review.includes("setIntelligenceState('failed')") && review.includes("recordKnown && moment && (firstCaptured || intelligenceState === 'ok')") && review.includes("{ status: 'unavailable' }"))
+  check('Celebration: optional intelligence has loading and failed states (never an endless loader)', review.includes("setIntelligenceState('failed')") && review.includes("recordKnown && moment && (") && review.includes("{ status: 'unavailable' }"))
 }
 
 console.log(`\n${pass} passed, ${fail} failed`)

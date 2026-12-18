@@ -28,7 +28,7 @@ import { PageFrame } from '@/components/ui/PageFrame'
 import { LoadError } from '@/components/ui/LoadError'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { useWorkspaceRole } from '@/components/layout/WorkspaceRole'
-import { RecordFinish, ORB_GOLD, type RecordFinishData } from '@/components/record/RecordFinish'
+import { ORB_GOLD, type RecordFinishData } from '@/components/record/RecordFinish'
 import { isCapturedShow } from '@/lib/performance-status'
 import { summarizeRecord, milestoneHeldBy } from '@/lib/record-summary'
 import { showDay } from '@/lib/show-date'
@@ -410,7 +410,6 @@ export default function ReviewPage({ params }: { params: { id: string } }) {
   const [computedShowNumber, setComputedShowNumber] = useState<number | null>(null)
   // The record counter shown after the save, counted as the dashboard counts.
   const [recordFinish, setRecordFinish] = useState<RecordFinishData>({ status: 'loading' })
-  const [orbLanded, setOrbLanded] = useState(false)
   // The milestone this show holds on the artist's record (5, 10, 25, 50…), if
   // any: earned by the show's place in show-date order, not by this save.
   const [heldMilestone, setHeldMilestone] = useState<number | null>(null)
@@ -423,8 +422,6 @@ export default function ReviewPage({ params }: { params: { id: string } }) {
   const [shareState, setShareState] = useState<'idle' | 'working' | 'failed'>('idle')
   // The recap's share card opens on request (SHARE), not by default.
   const [shareOpen, setShareOpen] = useState(false)
-  const venueHeadingRef = useRef<HTMLHeadingElement>(null)
-  const pipRef = useRef<HTMLSpanElement>(null)
   const [activeCardIndex, setActiveCardIndex] = useState(0)
   const [newTitle, setNewTitle]         = useState('')
   const [newArtist, setNewArtist]       = useState('')
@@ -1326,25 +1323,14 @@ export default function ReviewPage({ params }: { params: { id: string } }) {
     const unidentifiedCount = confirmedSongs.filter(s => s.source === 'unidentified').length
     const verifiedSongs = songCount - unidentifiedCount
 
-    // One moment, the first that applies of the ones the app already finds:
-    // a milestone, a new room, songs first captured in Setlistr, back again.
-    // Each says only what the record shows: shows and songs captured in
-    // Setlistr, never that the artist hadn't played them before.
-    // None (or not loaded): no moment line.
-    // The first show captured: every room and song is new to the record, so
-    // instead the artist's setlist.fm listings, when there are any, are
-    // acknowledged apart from it (not counted).
+    // One observation, only on a milestone: the milestone this show holds on
+    // the record (its place in show-date order, from the record read after the
+    // save). Every other show has none; the record itself is one link below.
     const recordKnown = recordFinish.status !== 'loading'
-    let moment: { label: string; detail: string } | null = null
-    if (firstCaptured) {
-      if (listedCount > 0) moment = { label: 'Your listed history', detail: `${listedCount} ${listedCount === 1 ? 'show' : 'shows'} listed on setlist.fm ${listedCount === 1 ? 'stays' : 'stay'} in History, separate from the shows you capture.` }
-    } else if (intelligence) {
-      const v = intelligence.venueVisits
-      if (heldMilestone) moment = { label: 'Milestone', detail: `Show ${heldMilestone} on your record` }
-      else if (v === 1) moment = { label: 'New room', detail: 'Your first show here captured in Setlistr.' }
-      else if (intelligence.songDebuts.length > 0) moment = { label: 'First captured in Setlistr', detail: intelligence.songDebuts.join(', ') }
-      else if (v > 1) moment = { label: 'Back again', detail: `${ordinal(v)} show at ${performance?.venue_name}` }
-    }
+    const moment = heldMilestone ? { label: 'Milestone', detail: `Show ${heldMilestone} on your record` } : null
+    const recordLabel = recordFinish.status === 'ready'
+      ? `${recordFinish.count} ${recordFinish.count === 1 ? 'show' : 'shows'} on ${actingAsArtistId && performance?.artist_name ? (/s$/i.test(performance.artist_name) ? `${performance.artist_name}’` : `${performance.artist_name}’s`) : 'your'} record`
+      : actingAsArtistId ? 'The record' : 'Your record'
     // The show's day and city, said once, above the venue. The capture's
     // running time stays in Review's header (it's capture time, not set length).
     const dayCity = [theShowDate ? theShowDate.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' }) : null, performance?.city].filter(Boolean).join(' · ')
@@ -1381,10 +1367,10 @@ export default function ReviewPage({ params }: { params: { id: string } }) {
               <p style={firstCaptured
                 ? { display: 'flex', alignItems: 'center', gap: 9, fontSize: 18, fontWeight: 700, letterSpacing: '-0.01em', lineHeight: 1.3, color: 'var(--sl-gold-text)', margin: '0 0 10px', animation: 'cerIn 0.25s ease-out both' }
                 : { display: 'flex', alignItems: 'center', gap: 9, fontSize: 12.5, fontWeight: 800, letterSpacing: '0.14em', textTransform: 'uppercase', color: 'var(--sl-gold-text)', margin: '0 0 10px', overflowWrap: 'anywhere' }}>
-                <span ref={pipRef} aria-hidden="true" style={{ width: 10, height: 10, borderRadius: '50%', flexShrink: 0, background: ORB_GOLD, opacity: orbLanded ? 1 : 0, transition: 'opacity 0.2s ease' }} />
+                <span aria-hidden="true" style={{ width: 10, height: 10, borderRadius: '50%', flexShrink: 0, background: ORB_GOLD }} />
                 {firstCaptured ? 'Your first show captured in Setlistr.' : dayCity}
               </p>
-              <h1 ref={venueHeadingRef} style={{ fontSize: 38, fontWeight: 800, color: C.text, margin: firstCaptured ? '0 0 6px' : 0, letterSpacing: '-0.035em', lineHeight: 1.04, textWrap: 'balance' as any, overflowWrap: 'anywhere' }}>
+              <h1 style={{ fontSize: 38, fontWeight: 800, color: C.text, margin: firstCaptured ? '0 0 6px' : 0, letterSpacing: '-0.035em', lineHeight: 1.04, textWrap: 'balance' as any, overflowWrap: 'anywhere' }}>
                 {performance?.venue_name}
               </h1>
               {firstCaptured && dayCity && <p style={{ fontSize: 15, color: C.secondary, margin: 0 }}>{dayCity}</p>}
@@ -1403,9 +1389,9 @@ export default function ReviewPage({ params }: { params: { id: string } }) {
                 </button>
               </div>
               {unidentifiedCount > 0 && (
-                <p style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', columnGap: 8, fontSize: 15.5, margin: '0 0 0 16px', lineHeight: 1.35 }}>
+                <p style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', columnGap: 14, fontSize: 15.5, margin: '0 0 0 16px', lineHeight: 1.35 }}>
                   <span style={{ color: 'var(--sl-warn)', fontWeight: 600 }}>{unidentifiedCount} unidentified {unidentifiedCount === 1 ? 'entry' : 'entries'}</span>
-                  {canWrite && <><span aria-hidden="true" style={{ color: C.muted }}>·</span><button onClick={editSetlist} style={capsLink}>Edit setlist</button></>}
+                  {canWrite && <button onClick={editSetlist} style={capsLink}>Edit setlist</button>}
                 </p>
               )}
               {aboutVerified && (
@@ -1415,28 +1401,20 @@ export default function ReviewPage({ params }: { params: { id: string } }) {
               )}
             </div>
 
-            {/* ── One moment, and the record ── */}
-            <div style={{ marginTop: 24 }}>
-              {(!recordKnown || (!firstCaptured && (intelligenceState === 'loading' || intelligenceState === 'idle'))) && (
-                <div aria-busy="true" style={{ marginBottom: 16 }}>
-                  <Skeleton h={13} w="28%" r={4} />
-                  <Skeleton h={18} w="62%" r={5} mt={8} />
-                </div>
-              )}
-              {recordKnown && moment && (firstCaptured || intelligenceState === 'ok') && (
-                <div style={{ marginBottom: 16 }}>
-                  <p style={{ fontSize: 14, fontWeight: 600, color: 'var(--sl-gold-text)', margin: 0 }}>{moment.label}</p>
-                  <p style={{ fontSize: 18, fontWeight: 500, color: C.text, margin: '3px 0 0', letterSpacing: '-0.01em', lineHeight: 1.3, overflowWrap: 'anywhere' }}>{moment.detail}</p>
-                </div>
-              )}
-              <RecordFinish
-                data={recordFinish}
-                label={actingAsArtistId && performance?.artist_name ? `${/s$/i.test(performance.artist_name) ? `${performance.artist_name}’` : `${performance.artist_name}’s`} record` : 'Your record'}
-                startRef={venueHeadingRef}
-                pipRef={pipRef}
-                onLanded={() => setOrbLanded(true)}
-              />
-            </div>
+            {/* ── One observation, on a milestone only ── */}
+            {!recordKnown && (
+              <div aria-busy="true" style={{ marginTop: 20 }}>
+                <Skeleton h={13} w="28%" r={4} />
+                <Skeleton h={18} w="62%" r={5} mt={8} />
+              </div>
+            )}
+            {recordKnown && moment && (
+              <div style={{ marginTop: 20 }}>
+                <p style={{ fontSize: 14, fontWeight: 600, color: 'var(--sl-gold-text)', margin: 0 }}>{moment.label}</p>
+                <p style={{ fontSize: 18, fontWeight: 500, color: C.text, margin: '3px 0 0', letterSpacing: '-0.01em', lineHeight: 1.3, overflowWrap: 'anywhere' }}>{moment.detail}</p>
+              </div>
+            )}
+            <div style={{ height: 18 }} />
 
             {/* ── The full saved setlist ── */}
             <div style={{ marginTop: 6 }}>
@@ -1622,6 +1600,13 @@ export default function ReviewPage({ params }: { params: { id: string } }) {
                 })()}
             </div>
 
+            {/* The record: one link to History (every show, and listed history apart). */}
+            <button onClick={() => router.push('/app/history')} aria-label={`${recordLabel}. Open History`}
+              style={{ width: '100%', display: 'flex', alignItems: 'center', gap: 12, textAlign: 'left', background: 'var(--sl-group)', border: 'none', borderRadius: 14, padding: '14px 12px 14px 16px', marginTop: 22, fontFamily: 'inherit', color: C.text, cursor: 'pointer' }}>
+              <span style={{ flex: 1, minWidth: 0, fontSize: 16, fontWeight: 600 }}>{recordLabel}</span>
+              <ChevronRight size={20} aria-hidden="true" style={{ color: 'var(--sl-text-4)', flexShrink: 0 }} />
+            </button>
+
             {/* The claim sheet: one quiet row with tonight's estimate and its disclaimer. */}
             {(() => {
               const body = (
@@ -1647,7 +1632,7 @@ export default function ReviewPage({ params }: { params: { id: string } }) {
           @keyframes fadeUp { from{opacity:0;transform:translateY(12px)} to{opacity:1;transform:translateY(0)} }
           @keyframes spin { to{transform:rotate(360deg)} }
           /* The entrance: one short cross-fade, the tick draws once; the
-             record's orb lands on its dot (RecordFinish). */
+             saved line follows. */
           @keyframes cerIn { from { opacity: 0 } to { opacity: 1 } }
           @keyframes cerTick { to { stroke-dashoffset: 0 } }
           .cer-tick path { stroke-dasharray: 12; stroke-dashoffset: 12; animation: cerTick 0.24s 0.14s ease-out forwards; }

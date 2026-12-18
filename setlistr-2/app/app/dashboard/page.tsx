@@ -746,15 +746,15 @@ export default function DashboardPage() {
   if (showLoading) {
     poster = (
       <div aria-busy="true" aria-label={actingAs ? `Loading ${possessive(actingAs.artist_name)} record` : 'Loading your record'} style={{ paddingTop: 20 }}>
-        {/* Follows the loaded record: overline, number (its own size), the
-            one-line sentence, then the milestone dots and Last show. */}
-        <Skeleton w="40%" h={16} />
-        <Skeleton w="30%" h="calc(var(--d-hero, min(104px, 30cqw)) * 0.8)" mt={14} r={12} />
-        <Skeleton w="70%" h={20} mt={14} />
-        <Skeleton w="100%" h={140} mt={14} />
+        {/* Follows the loaded Home: the latest show's day, venue, city,
+            saved state and first titles. */}
+        <Skeleton w="34%" h={13} />
+        <Skeleton w="72%" h={34} mt={12} r={8} />
+        <Skeleton w="30%" h={16} mt={10} />
+        <Skeleton w="54%" h={18} mt={16} />
+        {[0, 1, 2].map(i => <Skeleton key={i} h={20} w={`${60 - i * 10}%`} mt={14} />)}
       </div>
     )
-    ledger = <div aria-hidden="true" style={{ paddingTop: 'var(--d-ledger-mt, 44px)' }}><Skeleton w={130} h={14} />{[0, 1, 2].map(i => <Skeleton key={i} h={44} mt={14} />)}</div>
   } else if (loadFailed) {
     // Never the previous workspace's figures in its place — the load paths
     // above clear them before this renders.
@@ -846,7 +846,8 @@ export default function DashboardPage() {
         {chevron}
       </button>
     )
-    // The record (History) and listed history: one row each.
+    // The record: one row to History, where listed history (setlist.fm,
+    // never counted) also lives.
     const recordRows = (
       <>
         <Link href="/app/history" className="sl-hoverable" style={{ ...linkRow, color: 'inherit', textDecoration: 'none' }}>
@@ -856,15 +857,6 @@ export default function DashboardPage() {
           </span>
           {chevron}
         </Link>
-        {listedCount > 0 && (
-          <Link href="/app/history" className="sl-hoverable" style={{ ...linkRow, color: 'inherit', textDecoration: 'none' }}>
-            <span style={rowLabel}>
-              <span style={{ color: 'var(--sl-text)', fontWeight: 600 }}>Listed on setlist.fm</span>
-              <span style={rowSmall}>{listedCount} {listedCount === 1 ? 'listing' : 'listings'} in History · listed history, not counted</span>
-            </span>
-            {chevron}
-          </Link>
-        )}
       </>
     )
     poster = ls && (compact ? (
@@ -922,51 +914,25 @@ export default function DashboardPage() {
         </div>
       </div>
     ))
-    // Filing stays in Submissions: one quiet row here, with the first show's
-    // one filing step when there is one (shared readiness rule).
-    const firstReadiness = firstShowHome && recordShows[0] ? readinessOf(recordShows[0]) : null
-    const firstHref = firstReadiness && recordShows[0] ? readinessHref(recordShows[0].id, firstReadiness) : null
-    const firstStep = firstReadiness && firstHref && firstReadiness.step && (firstReadiness.kind === 'details' || firstReadiness.kind === 'ready')
-      ? { label: firstReadiness.kind === 'ready' ? 'Your claim sheet is ready' : firstReadiness.step, note: firstReadiness.kind === 'ready' ? 'You submit it to your PRO yourself.' : 'For the claim sheet you submit to your PRO yourself.', href: firstHref }
-      : null
-    const showEstimate = !estimatesUnavailable && lifetimeTotal > 0
-    const filingSummary = [
-      `${record.submitted} of ${record.count} marked submitted`,
-      estimatesUnavailable ? 'estimates didn’t load' : showEstimate ? `${money(lifetimeTotal)} est.` : null,
-    ].filter(Boolean).join(' · ')
-    ledger = (
-      <div style={{ marginTop: 'var(--d-ledger-mt, 28px)', borderTop: '1px solid var(--sl-line)' }}>
-        <Link href={firstStep ? firstStep.href : '/app/file'} className="sl-hoverable" style={{ ...linkRow, color: 'inherit', textDecoration: 'none' }}>
-          <span style={rowLabel}>
-            <span style={{ color: 'var(--sl-text)', fontWeight: 600 }}>{firstStep ? firstStep.label : 'Filing and royalties'}</span>
-            <span style={rowSmall}>{firstStep ? firstStep.note : filingSummary}</span>
-          </span>
-          {chevron}
-        </Link>
-        {!firstStep && showEstimate && (
-          <p style={{ fontSize: 13, color: 'var(--sl-text-3)', margin: '10px 0 0', lineHeight: 1.45 }}>Estimates only, not guaranteed. Payouts vary by PRO.</p>
-        )}
-      </div>
-    )
+    // Filing (claim sheets, submission marks, estimates) lives in Submissions,
+    // reached from the tab bar; Home carries none of it.
   }
 
   // A booking already featured in the Tonight row isn't repeated under
   // Coming up: the next distinct booking is shown there instead, or, when
   // there is none, that item is left out (the same "next" rule as Schedule).
   const featuredIds = scheduledBand ? tonight.items.map(i => i.show.id) : []
-  const comingUpRedundant = featuredIds.length > 0 && !pickNextScheduled(tonight.shows.filter(s => !featuredIds.includes(s.id))).next
-  // Before the first recorded show, scheduling is never the next step: with
-  // no booking, "Coming up" (and its "Nothing scheduled" prompt) is left out.
-  // Bookings, when there are any, show as always.
-  const quietSchedule = welcoming && !pickNextScheduled(tonight.shows.filter(s => !featuredIds.includes(s.id))).next
+  // "Coming up" appears only for a real next booking (or an external listing):
+  // with none, nothing is said ("Nothing scheduled" lives in Schedule).
+  const hasNextBooking = !!pickNextScheduled(tonight.shows.filter(s => !featuredIds.includes(s.id))).next
 
   const more = !showLoading && !loadFailed && (
     <>
       {/* ── Coming up: the next scheduled show, plus external listings ── */}
-      {userId && ((!comingUpRedundant && !quietSchedule) || upcomingShows.length > 0) && (
+      {userId && (hasNextBooking || upcomingShows.length > 0) && (
         <>
           <h2 style={sectionHeading}>Coming up</h2>
-          {!comingUpRedundant && !quietSchedule && (
+          {hasNextBooking && (
             <div style={{ marginTop: 8 }}>
               <NextShowSummary artistId={actingAs?.artist_id || userId} skipIds={featuredIds} />
             </div>
