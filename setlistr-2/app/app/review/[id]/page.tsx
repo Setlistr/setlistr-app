@@ -688,12 +688,13 @@ export default function ReviewPage({ params }: { params: { id: string } }) {
         if (songData && songData.length > 0) {
           setSongs(songData.filter(s => !s.artist_removed).map(s => {
             // An entry recognition left unidentified keeps that source when a
-            // person names it: the save writes its title with artist_modified
-            // and marks every row reviewed (artist_save_complete), and never
-            // relabels where it came from. Named and saved, it loads as named;
-            // a title alone (no saved Review) still asks to be named.
+            // person names it: Review's save writes the title with
+            // artist_modified, and never relabels where it came from. A stored
+            // name loads as named, even if a later step of that save failed (the
+            // show then stays unfinished, and VERIFIED still needs a confirmed
+            // save). A title nobody entered in Review still asks to be named.
             const named = s.source === 'unidentified' && !!s.title && s.title.toLowerCase() !== 'unknown song'
-              && s.artist_modified === true && s.artist_save_complete === true
+              && s.artist_modified === true
             const isUnidentified = (s.source === 'unidentified' && !named) || !s.title
             const isPlanned = s.source === 'planned'
             const n = normalizeSong({ title: s.title || 'Unknown Song', artist: s.artist || '' })
