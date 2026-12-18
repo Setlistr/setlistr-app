@@ -282,7 +282,7 @@ function SongIntelligenceSheet({
           </div>
           {score < 3 && (
             <p style={{ fontSize: 11, color: C.muted, margin: '8px 0 0', lineHeight: 1.5 }}>
-              Missing metadata reduces your PRO submission accuracy. Tap Edit to complete it.
+              Song details can help you prepare your royalty report. Tap Edit to complete it.
             </p>
           )}
         </div>
@@ -359,7 +359,7 @@ function EditSheet({
 
         <div style={{ background: 'color-mix(in srgb, var(--sl-accent) 6%, transparent)', border: '1px solid color-mix(in srgb, var(--sl-accent) 15%, transparent)', borderRadius: 10, padding: '12px 14px' }}>
           <p style={{ fontSize: 12, color: C.secondary, margin: 0, lineHeight: 1.6 }}>
-            <strong style={{ color: C.gold }}>Why this matters:</strong> ISRC and composer credits are what your PRO uses to verify royalty eligibility. Missing data means potentially missing payments.
+            <strong style={{ color: C.gold }}>Why this matters:</strong> Song details can help you prepare your royalty report. Check credits against your registrations.
           </p>
         </div>
       </div>
