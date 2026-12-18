@@ -118,81 +118,10 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ songs: [], source: 'none', performanceId })
   }
 
-  // ── Backfill missing ISRC/composer from user's song history ───────────────
-  // For any song with no isrc, look up the most recent performance where this
-  // user played the same song (matched on normalized title + artist) and pull
-  // the isrc/composer/publisher from there. One batched query — never per-song.
-  const songsNeedingBackfill = songs.filter((s: any) => !s.isrc)
-
-  if (songsNeedingBackfill.length > 0) {
-    const { data: perfData } = await supabaseAdmin
-      .from('performances_visible')
-      .select('user_id')
-      .eq('id', performanceId)
-      .single()
-
-    const userId = perfData?.user_id
-    if (userId) {
-      // All other performances for this user, most recent first
-      const { data: userPerfs } = await supabaseAdmin
-        .from('performances_visible')
-        .select('id, started_at')
-        .eq('user_id', userId)
-        .neq('id', performanceId)
-        .order('started_at', { ascending: false })
-
-      if (userPerfs && userPerfs.length > 0) {
-        const userPerfIds = userPerfs.map((p: any) => p.id)
-        const perfDateMap = new Map<string, string>(
-          userPerfs.map((p: any) => [p.id, p.started_at])
-        )
-
-        // One batched query: all songs with non-null ISRC across user's history
-        const { data: catalogRows } = await supabaseAdmin
-          .from('performance_songs_visible')
-          .select('title, artist, isrc, composer, publisher, performance_id')
-          .in('performance_id', userPerfIds)
-          .not('isrc', 'is', null)
-
-        if (catalogRows && catalogRows.length > 0) {
-          // Sort by performance date desc so most recent match is considered first
-          catalogRows.sort((a: any, b: any) => {
-            const da = perfDateMap.get(a.performance_id) ?? ''
-            const db = perfDateMap.get(b.performance_id) ?? ''
-            return db.localeCompare(da)
-          })
-
-          // Build lookup keyed on normalized(title)|normalized(artist).
-          // First entry per key wins (most recent, due to sort above).
-          const backfillMap = new Map<string, { isrc: string; composer: string | null; publisher: string | null }>()
-          for (const row of catalogRows as any[]) {
-            const key = `${(row.title ?? '').toLowerCase().trim()}|${(row.artist ?? '').toLowerCase().trim()}`
-            if (!backfillMap.has(key)) {
-              backfillMap.set(key, {
-                isrc: row.isrc,
-                composer: row.composer ?? null,
-                publisher: row.publisher ?? null,
-              })
-            }
-          }
-
-          // Fill in songs with null isrc — only when title AND artist both match
-          songs = songs.map((s: any) => {
-            if (s.isrc) return s
-            const key = `${(s.title ?? '').toLowerCase().trim()}|${(s.artist ?? '').toLowerCase().trim()}`
-            const found = backfillMap.get(key)
-            if (!found) return s
-            return {
-              ...s,
-              isrc: found.isrc,
-              composer: found.composer ?? s.composer,
-              publisher: found.publisher ?? s.publisher,
-            }
-          })
-        }
-      }
-    }
-  }
+  // Each song is returned with its own stored ISRC and credits only. A
+  // read-time fill from another show's row with the same title and artist
+  // used to be applied here; a matching title says nothing about which
+  // recording or composition this performance was, so it is not done.
 
   return NextResponse.json({ songs, source })
 }

@@ -57,13 +57,14 @@ const VENUE_SIZE_OPTIONS: { key: VenueSizePick; label: string; sub: string; capa
   { key: 'arena',  label: 'Arena',  sub: '10k+',   capacity: 20000 },
 ]
 
-// Metadata quality is truthful, not a rights claim: 'full' means Setlistr has
-// an ISRC and a writer credit for this song, not that a composition/work has
-// been matched against a PRO catalog. No real work-matching exists yet.
+// What's listed for a song, never how sure anyone is of it: 'both' means a
+// writer and an ISRC are on file for this show's song, whatever their source
+// (a lookup, the catalogue, or typed by hand). Nothing here checks them
+// against a composition or a PRO's records.
 type Song = {
   title: string; artist: string; isrc?: string; composer?: string
   publisher?: string
-  matchConfidence: 'full' | 'partial' | 'none'
+  listed: 'both' | 'one' | 'none'
   // A planned song not marked played. The setlist CSV leaves these out, as
   // it did in Review; the claim sheet is unchanged.
   plannedOnly?: boolean
@@ -102,9 +103,9 @@ function removeLocal(key: string) {
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
-function deriveConfidence(song: { isrc?: string; composer?: string }): Song['matchConfidence'] {
-  if (song.isrc && song.composer) return 'full'
-  if (song.isrc || song.composer) return 'partial'
+function listedCredits(song: { isrc?: string; composer?: string }): Song['listed'] {
+  if (song.isrc && song.composer) return 'both'
+  if (song.isrc || song.composer) return 'one'
   return 'none'
 }
 
@@ -197,6 +198,7 @@ function buildSubmissionBrief({
     '',
     `SETLIST (${songs.length} songs)`,
     line('─', 30),
+    songs.some(s => s.composer || s.isrc) ? 'Writers and ISRCs as listed in Setlistr. Check them against your registrations.\n' : null,
     songLines,
     '',
     ...notes,
@@ -395,7 +397,7 @@ export default function SubmitPage({ params }: { params: { id: string } }) {
         title: s.title, artist: s.artist || '',
         isrc: s.isrc || '', composer: s.composer || '',
         publisher: s.publisher || '',
-        matchConfidence: deriveConfidence(s),
+        listed: listedCredits(s),
         plannedOnly: s.song_source === 'planned',
       }))
       setSongs(mapped)
@@ -724,9 +726,9 @@ export default function SubmitPage({ params }: { params: { id: string } }) {
   const showDate       = showDay(performance, performance.show_timezone) || parseLocalDate(performance.started_at)
   const artistDisplayName = profile?.artist_name || performance.artist_name
   const suggestedTitle = `${artistDisplayName} - ${performance.venue_name}`
-  const fullCount    = songs.filter(s => s.matchConfidence === 'full').length
-  const partialCount = songs.filter(s => s.matchConfidence === 'partial').length
-  const noneCount     = songs.filter(s => s.matchConfidence === 'none').length
+  const bothCount = songs.filter(s => s.listed === 'both').length
+  const oneCount  = songs.filter(s => s.listed === 'one').length
+  const noneCount = songs.filter(s => s.listed === 'none').length
 
   const deadline  = rule ? rule.deadline(showDate) : null
   const daysLeft  = deadline ? daysUntil(deadline.date) : null
@@ -895,7 +897,8 @@ export default function SubmitPage({ params }: { params: { id: string } }) {
             )
           })}
           <p style={{ fontSize: 13, color: C.muted, margin: 0, padding: '10px 18px', borderTop: `1px solid ${C.border}` }}>
-            {[fullCount && `${fullCount} with writer and ISRC`, partialCount && `${partialCount} partial`, noneCount && `${noneCount} title only`].filter(Boolean).join(' · ')}
+            {[bothCount && `${bothCount} with a writer and ISRC listed`, oneCount && `${oneCount} with a writer or ISRC listed`, noneCount && `${noneCount} title only`].filter(Boolean).join(' · ')}
+            {bothCount + oneCount > 0 ? '. Writers and ISRCs are as listed in Setlistr; check them against your registrations.' : ''}
           </p>
         </>
       )}
