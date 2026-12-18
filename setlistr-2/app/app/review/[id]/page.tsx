@@ -32,6 +32,7 @@ import { RecordFinish, ORB_GOLD, type RecordFinishData } from '@/components/reco
 import { isCapturedShow } from '@/lib/performance-status'
 import { summarizeRecord, milestoneHeldBy, MILESTONE_STEP } from '@/lib/record-summary'
 import { showDay } from '@/lib/show-date'
+import { nextKeyboardState, isTextEntry, NO_KEYBOARD, type KeyboardState } from '@/lib/keyboard-viewport'
 
 const C = {
   bg: 'var(--sl-bg)', card: 'var(--sl-surface)', cardGrad: 'var(--sl-card-bg)', cardHover: 'var(--sl-surface-2)',
@@ -129,16 +130,37 @@ type ShowIntelligence = {
 // is a separate vocabulary that does use 'completed'.
 const PERFORMANCE_COMPLETE = 'complete'
 
-function useKeyboardOffset(): number {
-  const [offset, setOffset] = useState(0)
+// Software keyboard and sheet lift, by the rule in lib/keyboard-viewport.ts:
+// zoom and small viewport differences are never a keyboard, and a focused
+// field alone isn't either. Re-read on every viewport, window, orientation
+// and focus change.
+function useKeyboardState(): KeyboardState {
+  const [state, setState] = useState<KeyboardState>(NO_KEYBOARD)
   useEffect(() => {
     const vv = window.visualViewport
     if (!vv) return
-    function update() { setOffset(Math.max(0, window.innerHeight - vv!.height - vv!.offsetTop)) }
-    vv.addEventListener('resize', update); vv.addEventListener('scroll', update); update()
-    return () => { vv.removeEventListener('resize', update); vv.removeEventListener('scroll', update) }
+    let current = NO_KEYBOARD
+    function update() {
+      current = nextKeyboardState(current, {
+        layoutWidth: window.innerWidth, layoutHeight: window.innerHeight,
+        vvHeight: vv!.height, vvOffsetTop: vv!.offsetTop, vvScale: vv!.scale,
+        editableFocused: isTextEntry(document.activeElement),
+      })
+      setState(prev => prev.open === current.open && prev.inset === current.inset ? prev : current)
+    }
+    // Focus moves before activeElement settles on blur: read it on the next tick.
+    const onFocus = () => setTimeout(update, 0)
+    vv.addEventListener('resize', update); vv.addEventListener('scroll', update)
+    window.addEventListener('resize', update); window.addEventListener('orientationchange', update)
+    document.addEventListener('focusin', onFocus); document.addEventListener('focusout', onFocus)
+    update()
+    return () => {
+      vv.removeEventListener('resize', update); vv.removeEventListener('scroll', update)
+      window.removeEventListener('resize', update); window.removeEventListener('orientationchange', update)
+      document.removeEventListener('focusin', onFocus); document.removeEventListener('focusout', onFocus)
+    }
   }, [])
-  return offset
+  return state
 }
 
 function ShareCardButton({ performanceId, artistName, venueName }: {
@@ -290,7 +312,7 @@ function SongSheet({ song, position, total, onSave, onRemove, onClose }: {
   const facts = songFacts(song)
   const [title, setTitle]   = useState(song.title.toLowerCase() === 'unknown song' ? '' : song.title)
   const [artist, setArtist] = useState(song.artist)
-  const bottomOffset        = useKeyboardOffset()
+  const bottomOffset        = useKeyboardState().inset
   const done = () => {
     if (!title.trim()) return
     if (title.trim() !== song.title || artist.trim() !== song.artist) onSave(song.id, title.trim(), artist.trim())
@@ -338,7 +360,7 @@ function AssignSheet({ assignSheet, onAssign, onClose, onCatalogSelect, onRemove
   onRemove: (id: string) => void
   userId: string | null; currentSongs: string[]
 }) {
-  const bottomOffset = useKeyboardOffset()
+  const bottomOffset = useKeyboardState().inset
   return (
     <div style={{ position: 'fixed', inset: 0, zIndex: 50, background: 'rgba(0,0,0,0.75)', backdropFilter: 'blur(4px)', WebkitBackdropFilter: 'blur(4px)', display: 'flex', alignItems: 'flex-end', justifyContent: 'center', animation: 'fadeIn 0.15s ease' }} onClick={onClose}>
       <div role="dialog" aria-label="What song was this?" onClick={e => e.stopPropagation()} style={{ width: '100%', maxWidth: 520, background: 'var(--sl-sheet)', borderRadius: '22px 22px 0 0', borderTop: '1px solid color-mix(in srgb, var(--sl-text) 12%, transparent)', boxShadow: '0 -24px 48px rgba(0,0,0,0.5)', padding: '16px 20px calc(20px + env(safe-area-inset-bottom, 0px))', display: 'flex', flexDirection: 'column', gap: 12, animation: 'sheetUp 0.22s ease', fontFamily: '"DM Sans", system-ui, sans-serif', marginBottom: bottomOffset, transition: 'margin-bottom 0.15s ease' }}>
@@ -426,7 +448,7 @@ export default function ReviewPage({ params }: { params: { id: string } }) {
   const undoTimerRef                    = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [emptyConfirm, setEmptyConfirm] = useState(false)
   const plannedRef                      = useRef<HTMLDivElement>(null)
-  const keyboardOffset                  = useKeyboardOffset()
+  const keyboard                        = useKeyboardState()
   const [aboutVerified, setAboutVerified] = useState(false)
   const [assignSheet, setAssignSheet]   = useState<{ songId: string; currentTitle: string } | null>(null)
   const [userId, setUserId]             = useState<string | null>(null)
@@ -1642,8 +1664,9 @@ export default function ReviewPage({ params }: { params: { id: string } }) {
   const locked    = saving
   const emptyShow = confirmedSongs.length === 0
   const sheetOpen = !!editSheet || !!assignSheet || emptyConfirm || showAdd
-  // The pinned bar steps aside for EDIT, an open sheet and the keyboard.
-  const showBar   = !songsError && !editMode && !sheetOpen && keyboardOffset === 0
+  // The pinned bar steps aside for EDIT, an open sheet and a software keyboard
+  // (never for zoom or a focused field alone; lib/keyboard-viewport.ts).
+  const showBar   = !songsError && !editMode && !sheetOpen && !keyboard.open
   const unnamedCount = toName.filter(s => s.source === 'unidentified').length
   const fine = unnamedCount
     ? `Saving confirms the named songs. ${unnamedCount === 1 ? 'The unnamed entry is' : `The ${unnamedCount} unnamed entries are`} saved as unidentified.`
